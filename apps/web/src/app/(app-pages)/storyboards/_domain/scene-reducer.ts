@@ -8,7 +8,9 @@ import {
   type Shot,
   type ShotDirection,
   type ShotVariant,
+  type ShotVideo,
   emptyDirection,
+  emptyShotVideo,
 } from './types';
 
 /**
@@ -43,6 +45,7 @@ export type SceneAction =
   | { type: 'setShotStatus'; id: Id; status: Shot['status'] }
   | { type: 'setShotVariants'; id: Id; variants: ShotVariant[] }
   | { type: 'selectShotVariant'; id: Id; variantId: Id | null }
+  | { type: 'setShotVideo'; id: Id; video: Partial<ShotVideo> }
   | { type: 'reorderShots'; fromIndex: number; toIndex: number };
 
 export const initialScene = (id: Id): Scene => ({
@@ -67,6 +70,7 @@ export const newShot = (order: number): Shot => ({
   variants: [],
   selectedVariantId: null,
   status: 'draft',
+  video: emptyShotVideo(),
 });
 
 const mapShot = (
@@ -232,6 +236,14 @@ export function sceneReducer(state: Scene, action: SceneAction): Scene {
         shots: mapShot(state.shots, action.id, (s) => ({
           ...s,
           selectedVariantId: action.variantId,
+        })),
+      };
+    case 'setShotVideo':
+      return {
+        ...state,
+        shots: mapShot(state.shots, action.id, (s) => ({
+          ...s,
+          video: { ...s.video, ...action.video },
         })),
       };
     case 'reorderShots': {

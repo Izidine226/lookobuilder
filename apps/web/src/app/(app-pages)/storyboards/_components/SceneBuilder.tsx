@@ -525,6 +525,9 @@ export function SceneBuilder({
                             variantId,
                           })
                         }
+                        onVideoPatch={(video) =>
+                          dispatch({ type: 'setShotVideo', id: shot.id, video })
+                        }
                         onRemove={() => dispatch({ type: 'removeShot', id: shot.id })}
                       />
                     ))

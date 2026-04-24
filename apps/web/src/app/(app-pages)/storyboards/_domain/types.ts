@@ -47,6 +47,23 @@ export interface ShotVariant {
 }
 
 export type ShotStatus = 'draft' | 'generating' | 'ready' | 'error';
+export type ShotVideoStatus = 'idle' | 'queued' | 'processing' | 'ready' | 'error';
+
+export interface ShotVideo {
+  url: string | null;
+  status: ShotVideoStatus;
+  provider: string | null;
+  jobId: string | null;
+  error: string | null;
+}
+
+export const emptyShotVideo = (): ShotVideo => ({
+  url: null,
+  status: 'idle',
+  provider: null,
+  jobId: null,
+  error: null,
+});
 
 export interface Shot {
   id: Id;
@@ -59,6 +76,7 @@ export interface Shot {
   variants: ShotVariant[];
   selectedVariantId: Id | null;
   status: ShotStatus;
+  video: ShotVideo;
 }
 
 export interface Scene {

@@ -18,8 +18,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import Image from 'next/image';
-import type { Character, Prop, Shot } from '../_domain/types';
+import type { Character, Prop, Shot, ShotVideo } from '../_domain/types';
 import { MAX_VARIANTS, MIN_VARIANTS } from '../_domain/types';
+import { ShotAnimationPanel } from './ShotAnimationPanel';
 import { TabBadge } from './TabBadge';
 
 interface ShotEditorProps {
@@ -32,6 +33,7 @@ interface ShotEditorProps {
   onVariantCountChange: (count: number) => void;
   onGenerate: () => void;
   onSelectVariant: (variantId: string) => void;
+  onVideoPatch: (patch: Partial<ShotVideo>) => void;
   onRemove: () => void;
 }
 
@@ -45,6 +47,7 @@ export function ShotEditor({
   onVariantCountChange,
   onGenerate,
   onSelectVariant,
+  onVideoPatch,
   onRemove,
 }: ShotEditorProps) {
   const isGenerating = shot.status === 'generating';
@@ -217,6 +220,9 @@ export function ShotEditor({
                 Pas encore de variantes — configurez la direction puis générez.
               </div>
             )}
+
+            {/* Animation — visible dès qu'une variante est sélectionnée */}
+            <ShotAnimationPanel shot={shot} onVideoPatch={onVideoPatch} />
           </TabsContent>
         </Tabs>
       </CardContent>

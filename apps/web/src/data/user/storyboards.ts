@@ -89,16 +89,27 @@ async function persistScene(
   );
   if (sceneErr) throw new Error(`scenes: ${sceneErr.message}`);
 
-  // 3. Replace shots subtree (cascade deletes variants + M2M)
-  const { error: deleteShotsErr } = await supabase
+  // 3. Reconcile shots without wiping server-owned fields (video_url, etc.).
+  //    Delete only shots that are no longer in the payload, upsert the rest.
+  const payloadShotIds = new Set(payload.shots.map((s) => s.id));
+  const { data: existingShots } = await supabase
     .from('shots')
-    .delete()
+    .select('id')
     .eq('scene_id', payload.id);
-  if (deleteShotsErr) throw new Error(`shots delete: ${deleteShotsErr.message}`);
+  const toDelete = (existingShots ?? [])
+    .map((r) => r.id)
+    .filter((id) => !payloadShotIds.has(id));
+  if (toDelete.length > 0) {
+    const { error: deleteShotsErr } = await supabase
+      .from('shots')
+      .delete()
+      .in('id', toDelete);
+    if (deleteShotsErr) throw new Error(`shots delete: ${deleteShotsErr.message}`);
+  }
 
   if (payload.shots.length === 0) return payload.id;
 
-  // 4. Insert shots
+  // 4. Upsert shots (preserves video_* columns on existing rows).
   const shotRows = payload.shots.map((s) => ({
     id: s.id,
     scene_id: payload.id,
@@ -112,8 +123,16 @@ async function persistScene(
     variant_count: s.variantCount,
     status: s.status,
   }));
-  const { error: shotsErr } = await supabase.from('shots').insert(shotRows);
-  if (shotsErr) throw new Error(`shots insert: ${shotsErr.message}`);
+  const { error: shotsErr } = await supabase
+    .from('shots')
+    .upsert(shotRows, { onConflict: 'id' });
+  if (shotsErr) throw new Error(`shots upsert: ${shotsErr.message}`);
+
+  // Replace M2M rows for the affected shots (cleaner than diffing pair-by-pair).
+  const shotIds = payload.shots.map((s) => s.id);
+  await supabase.from('shot_characters').delete().in('shot_id', shotIds);
+  await supabase.from('shot_props').delete().in('shot_id', shotIds);
+  await supabase.from('shot_variants').delete().in('shot_id', shotIds);
 
   // 5. Insert M2M links
   const charLinks = payload.shots.flatMap((s) =>
@@ -226,11 +245,13 @@ export async function getSceneForEdit(sceneId: string): Promise<{
       .eq('series_id', projectId),
     supabase
       .from('shots')
+      // biome-ignore lint/suspicious/noExplicitAny: video columns pending gen-types
       .select(
         `id, order_index, dialogue, placement, action, interaction, camera_note, variant_count, status,
+         video_url, video_status, video_provider, video_job_id, video_error,
          shot_characters:shot_characters(character_id),
          shot_props:shot_props(prop_id),
-         shot_variants:shot_variants(id, image_url, created_at, selected)`,
+         shot_variants:shot_variants(id, image_url, created_at, is_selected)` as any,
       )
       .eq('scene_id', sceneId)
       .order('order_index', { ascending: true }),
@@ -266,7 +287,7 @@ export async function getSceneForEdit(sceneId: string): Promise<{
         createdAt: v.created_at ? new Date(v.created_at).getTime() : Date.now(),
       }));
       const selectedVariant = (row.shot_variants ?? []).find(
-        (v: any) => v.selected,
+        (v: any) => v.is_selected,
       );
       return {
         id: row.id,
@@ -286,6 +307,14 @@ export async function getSceneForEdit(sceneId: string): Promise<{
         variants,
         selectedVariantId: selectedVariant?.id ?? null,
         status: (row.status ?? 'draft') as 'draft' | 'generating' | 'ready' | 'error',
+        video: {
+          url: row.video_url ?? null,
+          status: (row.video_status ?? 'idle') as
+            | 'idle' | 'queued' | 'processing' | 'ready' | 'error',
+          provider: row.video_provider ?? null,
+          jobId: row.video_job_id ?? null,
+          error: row.video_error ?? null,
+        },
       };
     }),
   };
