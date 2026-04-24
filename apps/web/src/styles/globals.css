@@ -11,74 +11,102 @@
 @import 'tw-animate-css';
 
 :root {
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  /* ---- Looko Design System tokens ---------------------------------- */
+  /* Base ink/bone */
+  --looko-ink: #0a0a0a;
+  --looko-ink-2: #121212;
+  --looko-ink-3: #1a1a1a;
+  --looko-line: #262626;
+  --looko-line-2: #333333;
+  --looko-mute: #6b6b6b;
+  --looko-fg-2: #a8a8a8;
+  --looko-fg: #e8e6e1;
+  --looko-bone: #f2efe9;
+
+  /* Signal red */
+  --looko-red: #ff2d1f;
+  --looko-red-deep: #c21a10;
+  --looko-red-glow: #ff5b4e;
+
+  /* Niche tags */
+  --looko-n-archives: #d9a441;
+  --looko-n-dossiers: #e0438e;
+  --looko-n-confidences: #2fb4c9;
+  --looko-n-bureau: #ff2d1f;
+
+  /* Geometry (Looko grid) */
+  --looko-grid: 8px;
+  --looko-max: 1440px;
+
+  /* Typography stacks */
+  --looko-mono: var(--font-jetbrains-mono), ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --looko-display: var(--font-space-grotesk), 'Helvetica Neue', Arial, sans-serif;
+
+  /* ---- shadcn mapping (dark-first, matches Looko) ------------------ */
+  --background: var(--looko-ink);
+  --foreground: var(--looko-fg);
+  --card: var(--looko-ink-2);
+  --card-foreground: var(--looko-fg);
+  --popover: var(--looko-ink-2);
+  --popover-foreground: var(--looko-fg);
+  --primary: var(--looko-red);
+  --primary-foreground: #ffffff;
+  --secondary: var(--looko-ink-3);
+  --secondary-foreground: var(--looko-bone);
+  --muted: var(--looko-ink-3);
+  --muted-foreground: var(--looko-mute);
+  --accent: var(--looko-red);
+  --accent-foreground: #ffffff;
+  --destructive: var(--looko-red);
+  --destructive-foreground: #ffffff;
+  --border: var(--looko-line);
+  --input: var(--looko-line-2);
+  --ring: var(--looko-red);
+  --chart-1: var(--looko-red);
+  --chart-2: var(--looko-n-archives);
+  --chart-3: var(--looko-n-dossiers);
+  --chart-4: var(--looko-n-confidences);
+  --chart-5: var(--looko-n-bureau);
+  --radius: 2px;
+  --sidebar: var(--looko-ink-2);
+  --sidebar-foreground: var(--looko-fg);
+  --sidebar-primary: var(--looko-red);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: var(--looko-ink-3);
+  --sidebar-accent-foreground: var(--looko-bone);
+  --sidebar-border: var(--looko-line);
+  --sidebar-ring: var(--looko-red);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.637 0.237 25.331);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  /* dark is the same as root — Looko is dark-first */
+  --background: var(--looko-ink);
+  --foreground: var(--looko-fg);
+  --card: var(--looko-ink-2);
+  --card-foreground: var(--looko-fg);
+  --popover: var(--looko-ink-2);
+  --popover-foreground: var(--looko-fg);
+  --primary: var(--looko-red);
+  --primary-foreground: #ffffff;
+  --secondary: var(--looko-ink-3);
+  --secondary-foreground: var(--looko-bone);
+  --muted: var(--looko-ink-3);
+  --muted-foreground: var(--looko-mute);
+  --accent: var(--looko-red);
+  --accent-foreground: #ffffff;
+  --destructive: var(--looko-red);
+  --destructive-foreground: #ffffff;
+  --border: var(--looko-line);
+  --input: var(--looko-line-2);
+  --ring: var(--looko-red);
+  --sidebar: var(--looko-ink-2);
+  --sidebar-foreground: var(--looko-fg);
+  --sidebar-primary: var(--looko-red);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: var(--looko-ink-3);
+  --sidebar-accent-foreground: var(--looko-bone);
+  --sidebar-border: var(--looko-line);
+  --sidebar-ring: var(--looko-red);
 }
 
 @theme inline {

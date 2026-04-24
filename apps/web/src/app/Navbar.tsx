@@ -1,29 +1,66 @@
 import Link from 'next/link';
-import { Button } from '@/components/ui/button';
-import { ModeToggle } from '@/components/ui/mode-toggle';
 
 export default function Navbar() {
   return (
-    <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-      <div className="container flex h-14 max-w-screen-2xl items-center mx-auto px-4">
-        <div className="flex items-center gap-6 flex-1">
-          <Link href="/" className="flex items-center gap-2 font-bold text-lg">
-            <span className="text-primary">Nextbase</span>
+    <header
+      className="sticky top-0 z-50 w-full"
+      style={{
+        borderBottom: '1px solid var(--looko-line)',
+        background: 'color-mix(in oklab, var(--looko-ink) 85%, transparent)',
+        backdropFilter: 'blur(12px) saturate(140%)',
+      }}
+    >
+      <div className="mx-auto flex h-12 max-w-[1440px] items-center px-5">
+        <Link
+          href="/"
+          className="flex items-center gap-2"
+          style={{
+            fontFamily: 'var(--looko-display)',
+            fontWeight: 700,
+            letterSpacing: '-0.02em',
+            fontSize: 16,
+            color: 'var(--looko-bone)',
+          }}
+        >
+          LOOK<span style={{ color: 'var(--looko-red)' }}>.</span>
+        </Link>
+
+        <nav
+          className="ml-8 hidden items-center gap-6 md:flex"
+          style={{
+            fontFamily: 'var(--looko-mono)',
+            fontSize: 11,
+            letterSpacing: '0.14em',
+            textTransform: 'uppercase',
+          }}
+        >
+          <Link
+            href="/about"
+            style={{ color: 'var(--looko-fg-2)', textDecoration: 'none' }}
+          >
+            À propos / About
           </Link>
-          <nav className="hidden md:flex items-center gap-6 text-sm">
-            <Link href="/about" className="text-muted-foreground transition-colors hover:text-foreground">
-              About
-            </Link>
-          </nav>
-        </div>
-        <div className="flex items-center gap-2">
-          <ModeToggle />
-          <Button asChild variant="ghost" size="sm">
-            <Link href="/login">Sign in</Link>
-          </Button>
-          <Button asChild size="sm">
-            <Link href="/sign-up">Get Started</Link>
-          </Button>
+        </nav>
+
+        <div
+          className="ml-auto flex items-center gap-3"
+          style={{
+            fontFamily: 'var(--looko-mono)',
+            fontSize: 11,
+            letterSpacing: '0.14em',
+            textTransform: 'uppercase',
+          }}
+        >
+          <Link
+            href="/login"
+            style={{ color: 'var(--looko-fg-2)', textDecoration: 'none' }}
+          >
+            Sign in
+          </Link>
+          <Link href="/sign-up" className="looko-btn primary" style={{ padding: '8px 14px', fontSize: 11 }}>
+            Get Started
+            <span aria-hidden>→</span>
+          </Link>
         </div>
       </div>
     </header>

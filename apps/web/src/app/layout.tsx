@@ -1,5 +1,6 @@
 import '@/styles/globals.css';
 import localFont from 'next/font/local';
+import { JetBrains_Mono, Space_Grotesk } from 'next/font/google';
 import { DynamicLayoutProviders } from './DynamicLayoutProviders';
 import { ClientLayout } from './ClientLayout';
 
@@ -23,14 +24,33 @@ const robotoMono = localFont({
   display: 'swap',
 });
 
+// Looko Design System fonts
+const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  weight: ['300', '400', '500', '600', '700'],
+  variable: '--font-space-grotesk',
+  display: 'swap',
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['300', '400', '500', '700'],
+  variable: '--font-jetbrains-mono',
+  display: 'swap',
+});
+
 export const metadata = {
-  title: 'Nextbase Open source starter',
-  description: 'Built with Next.js, Supabase, and Tailwind CSS',
+  title: 'Looko — Studio / Storyboard',
+  description: 'Looko — studio de production vidéo IA. Archives, Dossiers, Confidences, Bureau.',
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${robotoMono.variable}`}>
+    <html
+      lang="fr"
+      suppressHydrationWarning
+      className={`dark ${inter.variable} ${robotoMono.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}
+    >
       <head />
       <body>
         <DynamicLayoutProviders>

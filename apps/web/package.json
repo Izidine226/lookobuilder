@@ -23,6 +23,7 @@
     "@effect/platform-node": "^0.98.4",
     "@fontsource/inter": "^5.2.8",
     "@fontsource/roboto-mono": "^5.2.8",
+    "@google/genai": "^1.50.1",
     "@headlessui/react": "^1.7.19",
     "@heroicons/react": "^2.2.0",
     "@hookform/resolvers": "^3.10.0",

@@ -1,0 +1,190 @@
+'use client';
+
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
+import { updateProjectAction } from '@/data/user/projects';
+import { FilmIcon, MapPin, ScrollText, Users } from 'lucide-react';
+import Link from 'next/link';
+import { useState, useTransition } from 'react';
+import { toast } from 'sonner';
+import type {
+  ProjectCharacter,
+  ProjectDetail,
+  ProjectLocation,
+} from '../_domain/types';
+import { CatalogPhotoPanel } from './CatalogPhotoPanel';
+import { ScenesList } from './ScenesList';
+
+/**
+ * Hub central d'un projet. 4 onglets :
+ *   - Histoire : édite le texte source.
+ *   - Scènes : liste avec liens vers l'éditeur par scène.
+ *   - Personnages : upload de photos + description.
+ *   - Lieux : idem.
+ */
+export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) {
+  const [detail, setDetail] = useState(initialDetail);
+
+  const patchCharacter = (next: ProjectCharacter) =>
+    setDetail((d) => ({
+      ...d,
+      characters: d.characters.map((c) => (c.id === next.id ? next : c)),
+    }));
+
+  const addCharacter = (c: ProjectCharacter) =>
+    setDetail((d) => ({ ...d, characters: [...d.characters, c] }));
+
+  const patchLocation = (next: ProjectLocation) =>
+    setDetail((d) => ({
+      ...d,
+      locations: d.locations.map((l) => (l.id === next.id ? next : l)),
+    }));
+
+  const addLocation = (l: ProjectLocation) =>
+    setDetail((d) => ({ ...d, locations: [...d.locations, l] }));
+
+  return (
+    <div className="space-y-4">
+      <header className="flex items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">{detail.project.title}</h1>
+          <p className="text-xs text-muted-foreground">
+            {detail.scenes.length} scène{detail.scenes.length > 1 ? 's' : ''} ·
+            {' '}{detail.characters.length} personnage{detail.characters.length > 1 ? 's' : ''} ·
+            {' '}{detail.locations.length} lieu{detail.locations.length > 1 ? 'x' : ''}
+          </p>
+        </div>
+      </header>
+
+      <Tabs defaultValue="scenes">
+        <TabsList className="grid w-full grid-cols-4 sm:w-auto">
+          <TabsTrigger value="scenes" className="gap-1.5">
+            <FilmIcon className="size-3.5" /> Scènes
+            <Badge count={detail.scenes.length} />
+          </TabsTrigger>
+          <TabsTrigger value="characters" className="gap-1.5">
+            <Users className="size-3.5" /> Personnages
+            <Badge count={detail.characters.length} />
+          </TabsTrigger>
+          <TabsTrigger value="locations" className="gap-1.5">
+            <MapPin className="size-3.5" /> Lieux
+            <Badge count={detail.locations.length} />
+          </TabsTrigger>
+          <TabsTrigger value="story" className="gap-1.5">
+            <ScrollText className="size-3.5" /> Histoire
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="scenes" className="mt-4">
+          <ScenesList projectId={detail.project.id} scenes={detail.scenes} />
+        </TabsContent>
+
+        <TabsContent value="characters" className="mt-4">
+          <CatalogPhotoPanel
+            kind="character"
+            projectId={detail.project.id}
+            entries={detail.characters}
+            onPatch={patchCharacter}
+            onCreate={addCharacter}
+          />
+        </TabsContent>
+
+        <TabsContent value="locations" className="mt-4">
+          <CatalogPhotoPanel
+            kind="location"
+            projectId={detail.project.id}
+            entries={detail.locations}
+            onPatch={patchLocation}
+            onCreate={addLocation}
+          />
+        </TabsContent>
+
+        <TabsContent value="story" className="mt-4">
+          <StoryEditor
+            project={detail.project}
+            onSaved={(p) =>
+              setDetail((d) => ({ ...d, project: { ...d.project, ...p } }))
+            }
+          />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function Badge({ count }: { count: number }) {
+  if (!count) return null;
+  return (
+    <span className="ml-0.5 rounded bg-muted px-1 text-[10px] tabular-nums">
+      {count}
+    </span>
+  );
+}
+
+function StoryEditor({
+  project,
+  onSaved,
+}: {
+  project: ProjectDetail['project'];
+  onSaved: (p: Partial<ProjectDetail['project']>) => void;
+}) {
+  const [title, setTitle] = useState(project.title);
+  const [story, setStory] = useState(project.story);
+  const [isPending, startTransition] = useTransition();
+
+  const save = () => {
+    startTransition(async () => {
+      const res = await updateProjectAction({
+        id: project.id,
+        title,
+        story,
+      });
+      if (res?.data?.id) {
+        onSaved({ title, story });
+        toast.success('Projet mis à jour');
+      } else if (res?.serverError) {
+        toast.error(res.serverError);
+      }
+    });
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Histoire source</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="space-y-1.5">
+          <label className="text-sm font-medium">Titre</label>
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-sm font-medium">Histoire</label>
+          <Textarea
+            value={story}
+            onChange={(e) => setStory(e.target.value)}
+            rows={12}
+            placeholder="L'histoire brute à partir de laquelle tu as généré les scènes."
+          />
+          <p className="text-[11px] text-muted-foreground">
+            Modifier l'histoire ne re-décompose pas les scènes automatiquement —
+            c'est volontaire pour ne pas écraser ton travail.
+          </p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <Link href="/projects">
+            <Button variant="ghost" size="sm" type="button">
+              Retour
+            </Button>
+          </Link>
+          <Button size="sm" onClick={save} disabled={isPending}>
+            Enregistrer
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

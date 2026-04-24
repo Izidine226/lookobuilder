@@ -78,3 +78,372 @@
     border-color: var(--color-border);
   }
 }
+
+/* ============================================================
+   Looko Design System — studio manual primitives
+   ============================================================ */
+
+/* Body treatment (monospace + selection) */
+body {
+  font-family: var(--looko-mono);
+  font-feature-settings: 'ss01', 'ss02', 'tnum', 'zero';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+::selection {
+  background: var(--looko-red);
+  color: #fff;
+}
+
+/* ---------- Studio page chrome ---------- */
+.looko-page {
+  max-width: var(--looko-max);
+  margin: 0 auto;
+  border-left: 1px solid var(--looko-line);
+  border-right: 1px solid var(--looko-line);
+  position: relative;
+}
+.looko-page::before,
+.looko-page::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--looko-line);
+  pointer-events: none;
+}
+.looko-page::before {
+  left: 33.3333%;
+}
+.looko-page::after {
+  left: 66.6666%;
+}
+
+/* ---------- Topbar ---------- */
+.looko-topbar {
+  display: grid;
+  grid-template-columns: 1.2fr 2fr 1fr 1fr;
+  border-bottom: 1px solid var(--looko-line);
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: color-mix(in oklab, var(--looko-ink) 85%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
+}
+.looko-topbar > div {
+  padding: 14px 20px;
+  border-right: 1px solid var(--looko-line);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.looko-topbar > div:last-child {
+  border-right: 0;
+}
+.looko-topbar .brand {
+  font-family: var(--looko-display);
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+.looko-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--looko-red);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(255, 45, 31, 0.15);
+}
+.looko-mute {
+  color: var(--looko-mute);
+}
+
+/* ---------- Masthead ---------- */
+.looko-mast {
+  display: grid;
+  grid-template-columns: 1.2fr 2fr 1fr;
+  border-bottom: 1px solid var(--looko-line);
+}
+.looko-mast > div {
+  padding: 28px 24px;
+  border-right: 1px solid var(--looko-line);
+}
+.looko-mast > div:last-child {
+  border-right: 0;
+}
+.looko-eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--looko-mute);
+  margin: 0 0 16px;
+}
+.looko-eyebrow b {
+  color: var(--looko-red);
+  font-weight: 500;
+}
+.looko-mast-title {
+  font-family: var(--looko-display);
+  font-weight: 500;
+  font-size: clamp(44px, 7vw, 96px);
+  line-height: 0.95;
+  letter-spacing: -0.03em;
+  margin: 0;
+  color: var(--looko-bone);
+}
+.looko-mast-title .slash {
+  color: var(--looko-red);
+}
+.looko-mast-title em {
+  font-style: normal;
+  color: var(--looko-mute);
+  font-weight: 300;
+}
+
+/* ---------- Meta list ---------- */
+.looko-meta {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+}
+.looko-meta li {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--looko-line);
+  color: var(--looko-fg-2);
+}
+.looko-meta li span:last-child {
+  color: var(--looko-fg);
+}
+
+/* ---------- Section scaffolding ---------- */
+.looko-section {
+  border-bottom: 1px solid var(--looko-line);
+}
+.looko-sec-head {
+  display: grid;
+  grid-template-columns: 1.2fr 2fr 1fr;
+  border-bottom: 1px solid var(--looko-line);
+}
+.looko-sec-head > div {
+  padding: 20px 24px;
+  border-right: 1px solid var(--looko-line);
+}
+.looko-sec-head > div:last-child {
+  border-right: 0;
+}
+.looko-sec-num {
+  font-family: var(--looko-mono);
+  font-size: 11px;
+  color: var(--looko-mute);
+  letter-spacing: 0.14em;
+}
+.looko-sec-num b {
+  color: var(--looko-red);
+  font-weight: 500;
+}
+.looko-sec-title {
+  font-family: var(--looko-display);
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: var(--looko-bone);
+  margin: 0;
+}
+.looko-sec-title small {
+  font-family: var(--looko-mono);
+  font-size: 11px;
+  color: var(--looko-mute);
+  display: block;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-top: 6px;
+}
+.looko-sec-body {
+  padding: 40px 24px;
+}
+
+/* ---------- Red-eyes signature mark ---------- */
+.looko-mark {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  overflow: hidden;
+  border: 1px solid var(--looko-line);
+}
+.looko-mark .scan {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0 2px,
+    rgba(255, 255, 255, 0.02) 2px 3px
+  );
+  pointer-events: none;
+  mix-blend-mode: overlay;
+}
+.looko-mark .grain {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 3px 3px;
+  opacity: 0.35;
+  pointer-events: none;
+}
+.looko-eye-row {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14%;
+}
+.looko-eye {
+  width: 16%;
+  aspect-ratio: 2 / 1;
+  background: radial-gradient(
+    ellipse at center,
+    var(--looko-red-glow) 0%,
+    var(--looko-red) 40%,
+    var(--looko-red-deep) 75%,
+    #2a0605 100%
+  );
+  clip-path: ellipse(50% 50% at 50% 50%);
+  box-shadow:
+    0 0 60px rgba(255, 45, 31, 0.55),
+    0 0 140px rgba(255, 45, 31, 0.25);
+  transform: scaleY(var(--looko-open, 1));
+  transition: transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  position: relative;
+  animation: looko-blink 6s ease-in-out infinite;
+}
+.looko-eye::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, #000 8%, transparent 22%);
+}
+@keyframes looko-blink {
+  0%, 92%, 100% { --looko-open: 1; transform: scaleY(1); }
+  94% { --looko-open: 0.02; transform: scaleY(0.02); }
+  96% { --looko-open: 1; transform: scaleY(1); }
+}
+
+/* ---------- Logo wordmark ---------- */
+.looko-wordmark {
+  font-family: var(--looko-display);
+  font-weight: 700;
+  font-size: 56px;
+  letter-spacing: -0.03em;
+  color: var(--looko-bone);
+  display: inline-flex;
+  align-items: baseline;
+  line-height: 1;
+}
+.looko-wordmark .stop {
+  color: var(--looko-red);
+}
+
+/* ---------- Tag / badge ---------- */
+.looko-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--looko-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  border: 1px solid var(--looko-line-2);
+  color: var(--looko-fg-2);
+}
+.looko-tag.on {
+  color: var(--looko-red);
+  border-color: var(--looko-red);
+}
+.looko-tag.archives { color: var(--looko-n-archives); border-color: var(--looko-n-archives); }
+.looko-tag.dossiers { color: var(--looko-n-dossiers); border-color: var(--looko-n-dossiers); }
+.looko-tag.confidences { color: var(--looko-n-confidences); border-color: var(--looko-n-confidences); }
+.looko-tag.bureau { color: var(--looko-n-bureau); border-color: var(--looko-n-bureau); }
+
+/* ---------- Buttons (studio-manual) ---------- */
+.looko-btn {
+  font-family: var(--looko-display);
+  font-weight: 500;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  padding: 12px 18px;
+  background: transparent;
+  color: var(--looko-bone);
+  border: 1px solid var(--looko-line-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-transform: uppercase;
+  transition:
+    background 180ms,
+    color 180ms,
+    border-color 180ms;
+  text-decoration: none;
+}
+.looko-btn:hover {
+  background: var(--looko-bone);
+  color: var(--looko-ink);
+  border-color: var(--looko-bone);
+}
+.looko-btn.primary {
+  background: var(--looko-red);
+  border-color: var(--looko-red);
+  color: #fff;
+}
+.looko-btn.primary:hover {
+  background: var(--looko-red-deep);
+  border-color: var(--looko-red-deep);
+  color: #fff;
+}
+.looko-btn.ghost { color: var(--looko-fg-2); }
+.looko-btn.ghost:hover { color: var(--looko-bone); background: transparent; border-color: var(--looko-bone); }
+
+/* ---------- Studio card cell ---------- */
+.looko-cell {
+  padding: 28px 24px;
+  border: 1px solid var(--looko-line);
+  background: var(--looko-ink-2);
+  position: relative;
+}
+.looko-cell-label {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  font-family: var(--looko-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--looko-mute);
+  text-transform: uppercase;
+}
+.looko-cell-label b {
+  color: var(--looko-red);
+  font-weight: 500;
+}
+
+/* ---------- Pulse ---------- */
+.looko-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 0 currentColor;
+  animation: looko-pulse 1.8s infinite;
+}
+@keyframes looko-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 45, 31, 0.6); }
+  70% { box-shadow: 0 0 0 8px rgba(255, 45, 31, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 45, 31, 0); }
+}
