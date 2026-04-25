@@ -108,6 +108,7 @@ export function SceneBuilder({
   onSave,
 }: SceneBuilderProps) {
   const [isDecomposing, setIsDecomposing] = useState(false);
+  const [targetShotCount, setTargetShotCount] = useState(5);
   const [scene, dispatch] = useReducer(sceneReducer, undefined, () =>
     initialSceneState ?? initialScene(crypto.randomUUID()),
   );
@@ -228,6 +229,7 @@ export function SceneBuilder({
         characters: scene.characters,
         locations: scene.locations,
         props: scene.props,
+        targetShotCount,
       });
       if (drafts.length === 0) {
         toast.error('Le modèle n\'a retourné aucune prise.', { id: loading });
@@ -454,7 +456,26 @@ export function SceneBuilder({
                         : `${shotCount} shot${shotCount > 1 ? 's' : ''}`}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
+                    <div className="hidden items-center gap-1.5 sm:flex">
+                      <span className="text-[11px] text-muted-foreground">
+                        Prises&nbsp;:
+                      </span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={targetShotCount}
+                        onChange={(e) =>
+                          setTargetShotCount(
+                            Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                          )
+                        }
+                        className="h-8 w-14 text-center"
+                        aria-label="Nombre de prises à générer"
+                        disabled={isDecomposing}
+                      />
+                    </div>
                     <Button
                       type="button"
                       size="sm"
@@ -469,7 +490,7 @@ export function SceneBuilder({
                         </>
                       ) : (
                         <>
-                          <Split className="mr-1 size-3.5" /> Décomposer
+                          <Split className="mr-1 size-3.5" /> Décomposer ({targetShotCount})
                         </>
                       )}
                     </Button>

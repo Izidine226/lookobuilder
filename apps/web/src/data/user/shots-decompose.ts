@@ -25,6 +25,7 @@ const decomposeInputSchema = z.object({
   characters: z.array(catalogEntrySchema),
   locations: z.array(catalogEntrySchema),
   props: z.array(catalogEntrySchema),
+  targetShotCount: z.number().int().min(1).max(10).optional(),
 });
 
 export const decomposeShotsAction = authActionClient
@@ -172,7 +173,9 @@ function buildSystemInstruction(
     input.props.length > 0 ? '\nObjets disponibles :\n' + propRoster : '',
     '',
     'Contraintes :',
-    '  - Découpe la scène en 3 à 8 prises maximum, dans l\'ordre chronologique.',
+    input.targetShotCount
+      ? `  - Découpe la scène en EXACTEMENT ${input.targetShotCount} prise(s), dans l'ordre chronologique.`
+      : '  - Découpe la scène en 3 à 8 prises maximum, dans l\'ordre chronologique.',
     '  - Chaque prise doit être une unité visuelle cohérente (un cadre, un moment).',
     '  - Le tableau "characters" de chaque prise liste les personnages PRÉSENTS dans ce cadre, dans l\'ordre d\'importance visuelle — le premier sera traduit en <<<element_1>>>, le second en <<<element_2>>>, etc.',
     '  - Utilise EXACTEMENT les mentions "@Personnage N" / "@Objet N" ci-dessus, jamais les noms réels.',

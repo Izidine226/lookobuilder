@@ -18,6 +18,7 @@ export class GeminiShotDecomposer implements ShotDecomposer {
       characters: input.characters.map((c) => ({ id: c.id, name: c.name })),
       locations: input.locations.map((l) => ({ id: l.id, name: l.name })),
       props: input.props.map((p) => ({ id: p.id, name: p.name })),
+      targetShotCount: input.targetShotCount,
     });
 
     if (result?.serverError) throw new Error(result.serverError);

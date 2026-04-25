@@ -15,6 +15,8 @@ export interface DecomposeInput {
   characters: Character[];
   locations: Location[];
   props: Prop[];
+  /** Cible de nombre de prises (1-10). Défaut côté serveur si absent. */
+  targetShotCount?: number;
 }
 
 /**
