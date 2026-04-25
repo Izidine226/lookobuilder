@@ -25,6 +25,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { actionPresets } from '../_domain/action-presets';
 import { compileSceneToOmni } from '../_domain/omni-compiler';
+import { shotPlanByTag } from '../_domain/shot-plan-presets';
 import {
   stylePresetById,
   type StylePreset,
@@ -39,6 +40,8 @@ interface SimpleSceneEditorProps {
 interface Beat {
   action: string;
   dialogue: string;
+  shotPlan: string; // tag id from shot-plan-presets
+  subjects: string[]; // character names from project cast
 }
 
 /**
@@ -146,20 +149,45 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     }
     setIsSequencing(true);
     try {
-      const res = await sequenceSceneAction({ action, dialogue });
+      const res = await sequenceSceneAction({
+        action,
+        dialogue,
+        cast: view.characters.map((c) => c.name),
+      });
       if (res?.serverError) {
         toast.error(res.serverError);
         return;
       }
       if (res?.data?.beats) {
         setBeats(res.data.beats);
-        toast.success(`${res.data.beats.length} beat(s) générés`);
+        toast.success(`${res.data.beats.length} plan(s) découpés`);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Échec');
     } finally {
       setIsSequencing(false);
     }
+  };
+
+  /**
+   * Apply the AI's shot list back into the editable fields.
+   * Action gets one tagged line per beat: "[GP] Marie regarde Paul."
+   * Dialogue gets the same chronological order, blank lines for silences.
+   * After this, the Omni compiler picks up the [TAG]s automatically.
+   */
+  const applyBeats = () => {
+    if (!beats || beats.length === 0) return;
+    const newAction = beats
+      .map((b) => `[${b.shotPlan}] ${b.action}`.trim())
+      .join('\n');
+    const newDialogue = beats
+      .map((b) => b.dialogue.trim())
+      .filter((line, i, all) => line.length > 0 || all[i + 1]?.length > 0)
+      .join('\n');
+    setAction(newAction);
+    setDialogue(newDialogue);
+    setBeats(null);
+    toast.success('Shot list appliquée à la scène');
   };
 
   const appendActionPreset = (text: string) => {
@@ -307,7 +335,7 @@ Paul lève les yeux de son livre."
           ) : (
             <ListOrdered className="mr-1 size-4" />
           )}
-          Séquencer action ↔ dialogue
+          Mode réalisateur (découper en plans)
         </Button>
         {style.tagline && (
           <span className="ml-auto text-[11px] text-muted-foreground">
@@ -321,41 +349,75 @@ Paul lève les yeux de son livre."
         <OmniPromptPanel result={omni} />
       </div>
 
-      {/* Beats timeline */}
+      {/* Director-mode shot list */}
       {beats && beats.length > 0 && (
         <Card className="mt-4">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm">Séquence proposée</CardTitle>
-            <p className="text-xs text-muted-foreground">
-              Aperçu de l'alignement action ↔ dialogue. Cette timeline servira
-              à découper la scène en plans pour la génération vidéo.
-            </p>
+          <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0 pb-3">
+            <div>
+              <CardTitle className="text-sm">
+                Shot list proposée par l'IA
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">
+                {beats.length} plan(s) — l'IA a choisi le cadrage et les
+                personnages dans le cadre selon les conventions du cinéma.
+              </p>
+            </div>
+            <Button type="button" size="sm" onClick={applyBeats}>
+              Appliquer à la scène
+            </Button>
           </CardHeader>
           <CardContent className="space-y-2">
-            {beats.map((b, i) => (
-              <div
-                key={`beat-${i}`}
-                className={cn(
-                  'grid grid-cols-[40px_1fr_1fr] gap-3 rounded-md border bg-muted/10 p-2.5 text-xs',
-                )}
-              >
-                <span className="rounded bg-primary/10 px-1.5 py-0.5 text-center text-[10px] font-semibold text-primary">
-                  {i + 1}
-                </span>
-                <div>
-                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                    Action
-                  </p>
-                  <p>{b.action || '—'}</p>
+            {beats.map((b, i) => {
+              const plan = shotPlanByTag(b.shotPlan);
+              const Icon = plan?.icon;
+              return (
+                <div
+                  key={`beat-${i}`}
+                  className="rounded-md border bg-muted/10 p-3 text-xs"
+                >
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-primary">
+                      Plan {i + 1}
+                    </span>
+                    {plan && (
+                      <span className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 text-[10px] font-medium">
+                        {Icon && <Icon className="size-3" />}
+                        <span className="font-mono opacity-60">{plan.tag}</span>
+                        {plan.label}
+                      </span>
+                    )}
+                    {b.subjects.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {b.subjects.map((s) => (
+                          <span
+                            key={`${i}-${s}`}
+                            className="rounded bg-muted px-1.5 py-0.5 text-[10px]"
+                          >
+                            @{s}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                        Action
+                      </p>
+                      <p>{b.action || '—'}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                        Dialogue
+                      </p>
+                      <p className={cn(!b.dialogue && 'text-muted-foreground')}>
+                        {b.dialogue || '(silence)'}
+                      </p>
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                    Dialogue
-                  </p>
-                  <p>{b.dialogue || '(silence)'}</p>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </CardContent>
         </Card>
       )}

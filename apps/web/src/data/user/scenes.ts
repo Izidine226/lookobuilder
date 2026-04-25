@@ -221,14 +221,21 @@ export const enrichSceneAction = authActionClient
   });
 
 // ---------------------------------------------------------------------------
-// Sequence — aligns each dialogue line with an action beat (timeline).
+// Sequence — "director mode": LLM picks shot type + framed subjects per beat.
 // ---------------------------------------------------------------------------
+
+const SHOT_TAG_IDS = [
+  'TGP', 'GP', 'PR', 'PM', 'PA', 'PL', 'TPL',
+  '2P', 'OTS', 'POV', 'CP', 'PG', 'INC', 'INS', 'AER', 'TRV',
+] as const;
 
 export const sequenceSceneAction = authActionClient
   .schema(
     z.object({
       action: z.string(),
       dialogue: z.string(),
+      /** Project cast — names the LLM is allowed to put in `subjects`. */
+      cast: z.array(z.string()).default([]),
     }),
   )
   .action(async ({ parsedInput }) => {
@@ -237,27 +244,15 @@ export const sequenceSceneAction = authActionClient
 
     const ai = new GoogleGenAI({ apiKey });
 
-    const systemInstruction = [
-      'Tu reçois deux blocs : l\'action visuelle d\'une scène et son dialogue.',
-      'Ta mission : produire une SÉQUENCE TEMPORELLE qui aligne chaque réplique avec ce qui se passe à l\'écran à ce moment-là.',
-      '',
-      '=== Règle de fidélité ===',
-      'Tu dois UNIQUEMENT utiliser les éléments présents dans l\'action et le dialogue fournis.',
-      '  - N\'invente pas de répliques absentes.',
-      '  - N\'invente pas d\'actions absentes.',
-      '  - Si une action n\'a pas de dialogue à un moment, mets dialogue: "" pour ce beat.',
-      '  - Garde l\'ordre chronologique du dialogue.',
-      '',
-      'Retourne un tableau "beats", chaque beat = { action: "ce qui se passe à l\'écran à ce moment", dialogue: "réplique exacte ou vide" }.',
-      'Vise 3 à 8 beats selon la richesse du contenu.',
-    ].join('\n');
-
+    const systemInstruction = buildDirectorSystemInstruction(parsedInput.cast);
     const userMessage = [
       'Action :',
       parsedInput.action || '(vide)',
       '',
       'Dialogue :',
       parsedInput.dialogue || '(vide)',
+      '',
+      `Cast disponible : ${parsedInput.cast.join(', ') || '(aucun)'}`,
     ].join('\n');
 
     try {
@@ -278,8 +273,16 @@ export const sequenceSceneAction = authActionClient
                   properties: {
                     action: { type: Type.STRING },
                     dialogue: { type: Type.STRING },
+                    shotPlan: {
+                      type: Type.STRING,
+                      enum: [...SHOT_TAG_IDS],
+                    },
+                    subjects: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
                   },
-                  required: ['action', 'dialogue'],
+                  required: ['action', 'dialogue', 'shotPlan', 'subjects'],
                 },
               },
             },
@@ -290,7 +293,12 @@ export const sequenceSceneAction = authActionClient
       const text = response.text;
       if (!text) throw new Error('Réponse vide.');
       const parsed = JSON.parse(text) as {
-        beats: Array<{ action: string; dialogue: string }>;
+        beats: Array<{
+          action: string;
+          dialogue: string;
+          shotPlan: string;
+          subjects: string[];
+        }>;
       };
       return parsed;
     } catch (err) {
@@ -299,3 +307,36 @@ export const sequenceSceneAction = authActionClient
       );
     }
   });
+
+function buildDirectorSystemInstruction(cast: string[]): string {
+  return [
+    'Tu es RÉALISATEUR / chef opérateur expérimenté.',
+    'Tu reçois l\'action et le dialogue d\'une scène. Tu produis une SHOT LIST cinématographique : un découpage en plans, chacun avec son cadre choisi selon les conventions classiques du cinéma.',
+    '',
+    '=== Règles de réalisation à appliquer ===',
+    '  • Début de scène : un plan large (PL ou TPL) pour situer le décor et les personnages.',
+    '  • Personnage parle : alterner entre OTS (sur l\'épaule de l\'auditeur) et PR/GP (sur le speaker). Évite de garder le même cadre sur 2 répliques consécutives.',
+    '  • Réaction émotionnelle, regard appuyé : GP (gros plan) ou TGP (très gros plan).',
+    '  • Action physique (entrée, geste) : PM ou PL pour montrer le corps en mouvement.',
+    '  • Détail à montrer (objet, main, regard) : INS (insert) ou TGP.',
+    '  • Tension, déséquilibre : INC (plan incliné) ou CP (contre-plongée).',
+    '  • Domination / vulnérabilité : CP pour dominant, PG pour vulnérable.',
+    '  • POV : seulement quand on doit voir littéralement ce que voit le personnage.',
+    '  • Variation : ne mets pas le même plan sur 3 beats d\'affilée — on change de cadre pour garder le rythme.',
+    '',
+    '=== Règle de fidélité ===',
+    '  • N\'invente pas de répliques absentes. Reprends le dialogue mot pour mot.',
+    '  • N\'invente pas d\'action absente. Reformule éventuellement, mais sans ajouter d\'événement.',
+    '  • Si une action n\'a pas de dialogue, mets dialogue: "".',
+    '  • Garde l\'ordre chronologique.',
+    '',
+    '=== Format de sortie ===',
+    'Tu retournes un tableau "beats". Chaque beat = un plan filmé. Champs :',
+    '  • action : ce que la caméra cadre à ce moment (1 phrase).',
+    '  • dialogue : la réplique exacte prononcée pendant ce plan, ou "" si silence.',
+    '  • shotPlan : un des codes suivants — TGP, GP, PR, PM, PA, PL, TPL, 2P, OTS, POV, CP, PG, INC, INS, AER, TRV.',
+    `  • subjects : les noms des personnages dans le cadre, choisis UNIQUEMENT parmi ce cast : [${cast.join(', ') || 'aucun'}]. Tableau vide si plan d\'insert d\'objet.`,
+    '',
+    'Vise 4 à 10 beats selon la densité de la scène. Réponds UNIQUEMENT avec le JSON.',
+  ].join('\n');
+}
