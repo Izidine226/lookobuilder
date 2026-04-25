@@ -30,6 +30,13 @@ export interface SceneEditViewCharacter {
   imageUrl: string | null;
 }
 
+export interface SceneEditViewLocation {
+  id: string;
+  name: string;
+  description: string;
+  imageUrl: string | null;
+}
+
 export interface SceneEditView {
   projectId: string;
   projectStyle: string;
@@ -42,6 +49,8 @@ export interface SceneEditView {
   };
   /** Project-level cast available for Omni element/image slot allocation. */
   characters: SceneEditViewCharacter[];
+  /** Project-level locations available as visual references. */
+  locations: SceneEditViewLocation[];
 }
 
 export async function getSceneEditView(
@@ -63,22 +72,40 @@ export async function getSceneEditView(
   // biome-ignore lint/suspicious/noExplicitAny: untyped row
   const row = data as any;
 
-  // Fetch the project's character catalog so the Omni compiler can
-  // allocate <<<element_N>>> + <<<image_N>>> slots for each one mentioned.
-  const { data: charsData } = await supabase
-    .from('characters')
-    // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
-    .select('id, name, description, image_url' as any)
-    .eq('series_id', row.series_id)
-    .order('created_at', { ascending: true });
+  // Fetch the project's character + location catalogs so the editor can
+  // surface them via @-mention autocomplete and the library panel.
+  const [charsRes, locsRes] = await Promise.all([
+    supabase
+      .from('characters')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
+      .select('id, name, description, image_url' as any)
+      .eq('series_id', row.series_id)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('locations')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
+      .select('id, name, description, image_url' as any)
+      .eq('series_id', row.series_id)
+      .order('created_at', { ascending: true }),
+  ]);
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
-  const characters: SceneEditViewCharacter[] = ((charsData ?? []) as any[]).map(
+  const characters: SceneEditViewCharacter[] = ((charsRes.data ?? []) as any[]).map(
     (c) => ({
       id: c.id,
       name: c.name,
       description: c.description ?? '',
       imageUrl: c.image_url ?? null,
+    }),
+  );
+
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
+  const locations: SceneEditViewLocation[] = ((locsRes.data ?? []) as any[]).map(
+    (l) => ({
+      id: l.id,
+      name: l.name,
+      description: l.description ?? '',
+      imageUrl: l.image_url ?? null,
     }),
   );
 
@@ -93,6 +120,7 @@ export async function getSceneEditView(
       dialogue: row.dialogue ?? '',
     },
     characters,
+    locations,
   };
 }
 

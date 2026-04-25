@@ -32,6 +32,8 @@ import {
   stylePresetById,
   type StylePreset,
 } from '../_domain/style-presets';
+import { LibraryPanel } from './LibraryPanel';
+import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { OmniPromptPanel } from './OmniPromptPanel';
 import { ShotPlanPicker } from './ShotPlanPicker';
 
@@ -62,6 +64,49 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
 
   const actionRef = useRef<HTMLTextAreaElement>(null);
   const dialogueRef = useRef<HTMLTextAreaElement>(null);
+  // Tracks which textarea last received focus so the LibraryPanel knows
+  // where to inject @-mentions when the user clicks an asset tile.
+  const [activeField, setActiveField] = useState<'action' | 'dialogue' | null>(
+    null,
+  );
+
+  // Mention options pulled from the project's catalogs.
+  const mentionOptions: MentionOption[] = useMemo(
+    () => [
+      ...view.characters.map((c) => ({
+        id: c.id,
+        name: c.name,
+        imageUrl: c.imageUrl,
+        kind: 'character' as const,
+      })),
+      ...view.locations.map((l) => ({
+        id: l.id,
+        name: l.name,
+        imageUrl: l.imageUrl,
+        kind: 'location' as const,
+      })),
+    ],
+    [view.characters, view.locations],
+  );
+
+  const insertMentionFromLibrary = (option: MentionOption) => {
+    const target = activeField === 'dialogue' ? dialogueRef : actionRef;
+    const setter = activeField === 'dialogue' ? setDialogue : setAction;
+    const current = activeField === 'dialogue' ? dialogue : action;
+    const ta = target.current;
+    const cursor = ta?.selectionStart ?? current.length;
+    const insertion = `@${option.name} `;
+    const next = current.slice(0, cursor) + insertion + current.slice(cursor);
+    setter(next);
+    // Restore caret right after the insertion.
+    const caret = cursor + insertion.length;
+    requestAnimationFrame(() => {
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(caret, caret);
+      }
+    });
+  };
 
   const [isSaving, startSaving] = useTransition();
   const [isEnriching, setIsEnriching] = useState(false);
@@ -241,7 +286,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   };
 
   return (
-    <div className="mx-auto max-w-5xl p-6">
+    <div className="mx-auto max-w-7xl p-6">
       {/* Header */}
       <header className="mb-4 flex flex-wrap items-center gap-3">
         <Link href={`/projects/${view.projectId}`}>
@@ -275,7 +320,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
         </Button>
       </header>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-[1fr_1fr_280px]">
         {/* Action */}
         <Card>
           <CardHeader className="pb-3">
@@ -285,18 +330,20 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
               </CardTitle>
             </div>
             <p className="text-xs text-muted-foreground">
-              Ce qui se passe à l'écran : positions, mouvements, regards,
-              gestes. Une ligne = un beat.
+              Ce qui se passe à l'écran. Tape <code>@</code> pour mentionner
+              un perso ou un lieu.
             </p>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Textarea
+            <MentionTextarea
               ref={actionRef}
               value={action}
-              onChange={(e) => setAction(e.target.value)}
+              onChange={setAction}
+              options={mentionOptions}
+              onFocus={() => setActiveField('action')}
               rows={10}
-              placeholder="Marie entre dans le café.
-Elle s'assoit face à Paul.
+              placeholder="@Marie entre dans le @Café du coin.
+Elle s'assoit face à @Paul.
 Paul lève les yeux de son livre."
               className="font-mono text-sm"
             />
@@ -360,10 +407,12 @@ Paul lève les yeux de son livre."
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Textarea
+            <MentionTextarea
               ref={dialogueRef}
               value={dialogue}
-              onChange={(e) => setDialogue(e.target.value)}
+              onChange={setDialogue}
+              options={mentionOptions}
+              onFocus={() => setActiveField('dialogue')}
               rows={14}
               placeholder={'Marie — Tu es là ?\nPaul — Depuis 20 minutes.'}
               className="font-mono text-sm"
@@ -375,6 +424,14 @@ Paul lève les yeux de son livre."
             />
           </CardContent>
         </Card>
+
+        {/* Library — sticky right column */}
+        <LibraryPanel
+          characters={view.characters}
+          locations={view.locations}
+          activeField={activeField}
+          onInsert={insertMentionFromLibrary}
+        />
       </div>
 
       {/* AI helpers */}
