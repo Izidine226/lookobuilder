@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { updateProjectAction } from '@/data/user/projects';
 import { FilmIcon, MapPin, PlusCircle, ScrollText, Users } from 'lucide-react';
 import Link from 'next/link';
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import type {
   ProjectCharacter,
@@ -29,6 +29,14 @@ import { StylePicker } from './StylePicker';
  */
 export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) {
   const [detail, setDetail] = useState(initialDetail);
+
+  // Re-sync local state when the server component re-fetches (e.g. after a
+  // router.refresh() following an episode/character mutation). Without this
+  // effect, useState(initialDetail) would freeze on the very first prop and
+  // mutations made via server actions would silently fail to appear.
+  useEffect(() => {
+    setDetail(initialDetail);
+  }, [initialDetail]);
 
   const patchCharacter = (next: ProjectCharacter) =>
     setDetail((d) => ({

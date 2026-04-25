@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import type { ProjectEpisode } from '../_domain/types';
 
@@ -39,9 +39,26 @@ interface EpisodesListProps {
  */
 export function EpisodesList({ projectId, episodes }: EpisodesListProps) {
   const router = useRouter();
+  // Display newest first (descending order). The latest episode is what the
+  // user just worked on / extended, so it lands at the top.
+  const ordered = [...episodes].sort((a, b) => b.order - a.order);
+  // Default: only the latest episode is expanded. Older ones stay folded so
+  // the "thread" stays scannable. The user can open them on demand.
   const [openEpisodes, setOpenEpisodes] = useState<Set<string>>(
-    () => new Set(episodes.map((e) => e.id)),
+    () => new Set(ordered[0] ? [ordered[0].id] : []),
   );
+  // Whenever the latest episode changes (e.g. user just added one), make
+  // sure it's expanded so they see their fresh content immediately.
+  const latestId = ordered[0]?.id;
+  useEffect(() => {
+    if (!latestId) return;
+    setOpenEpisodes((prev) => {
+      if (prev.has(latestId)) return prev;
+      const next = new Set(prev);
+      next.add(latestId);
+      return next;
+    });
+  }, [latestId]);
   const [isCreating, startCreating] = useTransition();
 
   const toggle = (id: string) =>
@@ -86,16 +103,7 @@ export function EpisodesList({ projectId, episodes }: EpisodesListProps) {
 
   return (
     <div className="space-y-3">
-      {episodes.map((ep) => (
-        <EpisodeCard
-          key={ep.id}
-          projectId={projectId}
-          episode={ep}
-          isOpen={openEpisodes.has(ep.id)}
-          onToggle={() => toggle(ep.id)}
-        />
-      ))}
-
+      {/* Add button at the top — new episodes land here (newest first). */}
       <div className="flex justify-center">
         <Button
           variant="outline"
@@ -111,6 +119,16 @@ export function EpisodesList({ projectId, episodes }: EpisodesListProps) {
           Ajouter un épisode
         </Button>
       </div>
+
+      {ordered.map((ep) => (
+        <EpisodeCard
+          key={ep.id}
+          projectId={projectId}
+          episode={ep}
+          isOpen={openEpisodes.has(ep.id)}
+          onToggle={() => toggle(ep.id)}
+        />
+      ))}
     </div>
   );
 }

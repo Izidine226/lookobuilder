@@ -21,13 +21,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { actionPresets } from '../_domain/action-presets';
 import {
   stylePresetById,
   type StylePreset,
 } from '../_domain/style-presets';
+import { ShotPlanPicker } from './ShotPlanPicker';
 
 interface SimpleSceneEditorProps {
   view: SceneEditView;
@@ -51,6 +52,9 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const [action, setAction] = useState(view.scene.action);
   const [dialogue, setDialogue] = useState(view.scene.dialogue);
   const [beats, setBeats] = useState<Beat[] | null>(null);
+
+  const actionRef = useRef<HTMLTextAreaElement>(null);
+  const dialogueRef = useRef<HTMLTextAreaElement>(null);
 
   const [isSaving, startSaving] = useTransition();
   const [isEnriching, setIsEnriching] = useState(false);
@@ -198,6 +202,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
           </CardHeader>
           <CardContent className="space-y-3">
             <Textarea
+              ref={actionRef}
               value={action}
               onChange={(e) => setAction(e.target.value)}
               rows={10}
@@ -205,6 +210,11 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
 Elle s'assoit face à Paul.
 Paul lève les yeux de son livre."
               className="font-mono text-sm"
+            />
+            <ShotPlanPicker
+              targetRef={actionRef}
+              value={action}
+              onChange={setAction}
             />
             <div className="flex flex-wrap gap-1">
               {actionPresets.map((p) => {
@@ -238,13 +248,19 @@ Paul lève les yeux de son livre."
               Une réplique par ligne. Format : <code>Nom — réplique</code>.
             </p>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
             <Textarea
+              ref={dialogueRef}
               value={dialogue}
               onChange={(e) => setDialogue(e.target.value)}
               rows={14}
               placeholder={'Marie — Tu es là ?\nPaul — Depuis 20 minutes.'}
               className="font-mono text-sm"
+            />
+            <ShotPlanPicker
+              targetRef={dialogueRef}
+              value={dialogue}
+              onChange={setDialogue}
             />
           </CardContent>
         </Card>
