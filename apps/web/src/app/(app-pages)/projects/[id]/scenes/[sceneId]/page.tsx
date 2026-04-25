@@ -1,27 +1,23 @@
-import { getSceneForEdit } from '@/data/user/storyboards';
+import { getSceneEditView } from '@/data/user/scenes';
 import { notFound, redirect } from 'next/navigation';
-import { SceneEditorClient } from '../../../_components/SceneEditorClient';
+import { SimpleSceneEditor } from '../../../_components/SimpleSceneEditor';
 
 interface PageProps {
   params: Promise<{ id: string; sceneId: string }>;
 }
 
 /**
- * Scene editor — reuses the existing SceneBuilder hydrated with the scene
- * loaded from Supabase. Save goes to the project-scoped action.
+ * Scene editor — scene-as-unit. Loads action + dialogue + project style
+ * and hands them to the SimpleSceneEditor (no shot decomposition layer).
  */
 export default async function SceneEditorPage({ params }: PageProps) {
   const { id: projectId, sceneId } = await params;
-  const loaded = await getSceneForEdit(sceneId);
-  if (!loaded) notFound();
+  const view = await getSceneEditView(sceneId);
+  if (!view) notFound();
 
-  // Defensive: if the URL project doesn't match the scene's actual project,
-  // redirect to the correct one.
-  if (loaded.projectId !== projectId) {
-    redirect(`/projects/${loaded.projectId}/scenes/${sceneId}`);
+  if (view.projectId !== projectId) {
+    redirect(`/projects/${view.projectId}/scenes/${sceneId}`);
   }
 
-  return (
-    <SceneEditorClient projectId={projectId} initialSceneState={loaded.scene} />
-  );
+  return <SimpleSceneEditor view={view} />;
 }

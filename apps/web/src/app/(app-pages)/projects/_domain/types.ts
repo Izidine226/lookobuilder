@@ -10,6 +10,8 @@ export interface Project {
   id: Id;
   title: string;
   story: string;
+  /** Style preset id applied to the whole project. */
+  style: string;
   createdAt: string;
   updatedAt: string;
   episodeCount: number;
@@ -30,7 +32,12 @@ export interface ProjectScene {
   id: Id;
   episodeId: Id;
   title: string;
+  /** Legacy narrative blob — source for action/dialogue at backfill time. */
   script: string;
+  /** What happens visually (preset prompts + free text). */
+  action: string;
+  /** Spoken lines, one per line, "Name — line". */
+  dialogue: string;
   order: number;
   shotCount: number;
 }

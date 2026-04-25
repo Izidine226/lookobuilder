@@ -37,19 +37,21 @@ export async function listProjects(): Promise<Project[]> {
     .order('updated_at', { ascending: false });
   if (error) throw new Error(error.message);
 
-  // story column may or may not be selected via typed client until gen-types
-  // is run — fetch it via a second pass with a narrow select.
+  // story / style narrow select — types are now generated but keeping a
+  // separate fetch keeps the count-aggregate query above lean.
   const ids = (data ?? []).map((r) => r.id);
   const storyById = new Map<string, string>();
+  const styleById = new Map<string, string>();
   if (ids.length > 0) {
-    const { data: storyRows } = await supabase
+    const { data: extraRows } = await supabase
       .from('series')
-      // biome-ignore lint/suspicious/noExplicitAny: story column pending gen-types
-      .select('id, story' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: tolerate type drift
+      .select('id, story, style' as any)
       .in('id', ids);
-    // biome-ignore lint/suspicious/noExplicitAny: untyped until gen-types
-    for (const r of (storyRows ?? []) as any[]) {
+    // biome-ignore lint/suspicious/noExplicitAny: untyped narrow select
+    for (const r of (extraRows ?? []) as any[]) {
       storyById.set(r.id, r.story ?? '');
+      styleById.set(r.id, r.style ?? 'natural');
     }
   }
 
@@ -57,6 +59,7 @@ export async function listProjects(): Promise<Project[]> {
     id: r.id,
     title: r.title,
     story: storyById.get(r.id) ?? '',
+    style: styleById.get(r.id) ?? 'natural',
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
@@ -79,8 +82,8 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
 
   const { data: series, error: seriesErr } = await supabase
     .from('series')
-    // biome-ignore lint/suspicious/noExplicitAny: story column pending gen-types
-    .select('id, title, description, story, created_at, updated_at' as any)
+    // biome-ignore lint/suspicious/noExplicitAny: tolerate type drift
+    .select('id, title, description, story, style, created_at, updated_at' as any)
     .eq('id', id)
     .maybeSingle();
   if (seriesErr) throw new Error(seriesErr.message);
@@ -94,8 +97,10 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       .order('order_index', { ascending: true }),
     supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
-      .select('id, title, script, created_at, episode_id, shots:shots(count)' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols pending sync
+      .select(
+        'id, title, script, action, dialogue, created_at, episode_id, shots:shots(count)' as any,
+      )
       .eq('series_id', id)
       .order('created_at', { ascending: true }),
     supabase
@@ -131,6 +136,8 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       episodeId: epId,
       title: s.title,
       script: s.script ?? '',
+      action: s.action ?? '',
+      dialogue: s.dialogue ?? '',
       order: next,
       shotCount: (s.shots as any)?.[0]?.count ?? 0,
     });
@@ -170,6 +177,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       id: row.id,
       title: row.title,
       story: row.story ?? '',
+      style: row.style ?? 'natural',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       episodeCount: episodes.length,

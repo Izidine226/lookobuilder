@@ -18,6 +18,7 @@ import type {
 import { CatalogPhotoPanel } from './CatalogPhotoPanel';
 import { ContinueStoryPanel } from './ContinueStoryPanel';
 import { EpisodesList } from './EpisodesList';
+import { StylePicker } from './StylePicker';
 
 /**
  * Hub central d'un projet. 4 onglets :
@@ -49,7 +50,7 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
 
   return (
     <div className="space-y-4">
-      <header className="flex items-end justify-between gap-4">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold">{detail.project.title}</h1>
           <p className="text-xs text-muted-foreground">
@@ -59,6 +60,10 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
             {' '}{detail.locations.length} lieu{detail.locations.length > 1 ? 'x' : ''}
           </p>
         </div>
+        <StylePicker
+          projectId={detail.project.id}
+          initialStyle={detail.project.style}
+        />
       </header>
 
       <Tabs defaultValue="episodes">

@@ -405,7 +405,9 @@ export type Database = {
       }
       scenes: {
         Row: {
+          action: string
           created_at: string
+          dialogue: string
           episode_id: string
           id: string
           location_id: string | null
@@ -417,7 +419,9 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          action?: string
           created_at?: string
+          dialogue?: string
           episode_id: string
           id?: string
           location_id?: string | null
@@ -429,7 +433,9 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          action?: string
           created_at?: string
+          dialogue?: string
           episode_id?: string
           id?: string
           location_id?: string | null
@@ -471,6 +477,7 @@ export type Database = {
           id: string
           owner_id: string | null
           story: string
+          style: string
           title: string
           updated_at: string
         }
@@ -480,6 +487,7 @@ export type Database = {
           id?: string
           owner_id?: string | null
           story?: string
+          style?: string
           title: string
           updated_at?: string
         }
@@ -489,6 +497,7 @@ export type Database = {
           id?: string
           owner_id?: string | null
           story?: string
+          style?: string
           title?: string
           updated_at?: string
         }
