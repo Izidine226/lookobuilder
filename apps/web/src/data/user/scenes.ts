@@ -221,6 +221,98 @@ export const enrichSceneAction = authActionClient
   });
 
 // ---------------------------------------------------------------------------
+// Generate dialogue — drafts spoken lines from action + cast + style.
+// ---------------------------------------------------------------------------
+
+export const generateDialogueAction = authActionClient
+  .schema(
+    z.object({
+      action: z.string().min(1),
+      characters: z.array(
+        z.object({ name: z.string(), description: z.string().default('') }),
+      ),
+      styleId: z.string(),
+      sceneTitle: z.string().optional(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+
+    const style = stylePresetById(parsedInput.styleId);
+    const ai = new GoogleGenAI({ apiKey });
+
+    const cast = parsedInput.characters
+      .map((c) =>
+        c.description.trim()
+          ? `  • ${c.name} — ${c.description}`
+          : `  • ${c.name}`,
+      )
+      .join('\n');
+
+    const systemInstruction = [
+      'Tu es scénariste pour des mini-séries TikTok verticales (9:16).',
+      'Tu reçois l\'action visuelle d\'une scène + le cast + un style. Tu écris UNIQUEMENT les dialogues.',
+      '',
+      '=== Règle de fidélité ===',
+      '  • Tu colles à l\'action fournie : les répliques accompagnent ce qui est décrit, sans ajouter d\'événements.',
+      '  • Tu utilises EXCLUSIVEMENT les personnages du cast ci-dessous. Si un personnage n\'est pas listé, ne le fais pas parler.',
+      '  • Tu ne décris pas l\'action (pas de didascalies). Juste les répliques.',
+      '  • Si un moment de l\'action est silencieux, ne force pas de dialogue.',
+      '',
+      'Cast disponible :',
+      cast || '  (aucun — réponds avec un dialogue vide)',
+      '',
+      style && style.id !== 'natural'
+        ? `Style à respecter dans le ton et le rythme :\n${style.prompt}`
+        : 'Pas de style imposé : ton naturel, conversationnel.',
+      '',
+      '=== Format ===',
+      '  • Une réplique par ligne, format strict : "Nom — réplique" (avec un tiret cadratin —).',
+      '  • Maximum 8 répliques au total, sauf si l\'action est dense.',
+      '  • Pas de balises, pas de numérotation, pas de description scénique.',
+      '',
+      'Retourne un objet JSON avec un seul champ "dialogue" contenant le bloc texte des répliques (lignes séparées par \\n).',
+    ].join('\n');
+
+    const userMessage = [
+      parsedInput.sceneTitle ? `Titre de la scène : ${parsedInput.sceneTitle}` : '',
+      '',
+      'Action visuelle :',
+      parsedInput.action,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: MODEL,
+        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        config: {
+          systemInstruction,
+          temperature: 0.4,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              dialogue: { type: Type.STRING },
+            },
+            required: ['dialogue'],
+          },
+        },
+      });
+      const text = response.text;
+      if (!text) throw new Error('Réponse vide.');
+      const parsed = JSON.parse(text) as { dialogue: string };
+      return parsed;
+    } catch (err) {
+      throw new Error(
+        `Génération du dialogue échouée : ${err instanceof Error ? err.message : 'erreur'}`,
+      );
+    }
+  });
+
+// ---------------------------------------------------------------------------
 // Sequence — "director mode": LLM picks shot type + framed subjects per beat.
 // ---------------------------------------------------------------------------
 

@@ -20,6 +20,7 @@ const inputSchema = z.object({
   title: z.string().min(1),
   story: z.string().min(20),
   targetSceneCount: sceneCount,
+  generateDialogues: z.boolean().default(true),
 });
 
 const extendInputSchema = z.object({
@@ -41,6 +42,7 @@ const extendInputSchema = z.object({
   ),
   targetSceneCount: sceneCount,
   projectId: z.string().uuid().optional(),
+  generateDialogues: z.boolean().default(true),
 });
 
 export const decomposeStoryAction = authActionClient
@@ -55,7 +57,10 @@ export const decomposeStoryAction = authActionClient
 
     const ai = new GoogleGenAI({ apiKey });
 
-    const systemInstruction = buildSystemInstruction(parsedInput.targetSceneCount);
+    const systemInstruction = buildSystemInstruction(
+      parsedInput.targetSceneCount,
+      parsedInput.generateDialogues,
+    );
     const userMessage = [
       `Titre du projet : ${parsedInput.title}`,
       '',
@@ -81,7 +86,10 @@ export const extendStoryAction = authActionClient
     }
     const ai = new GoogleGenAI({ apiKey });
 
-    const systemInstruction = buildExtendSystemInstruction(parsedInput);
+    const systemInstruction = buildExtendSystemInstruction(
+      parsedInput,
+      parsedInput.generateDialogues,
+    );
     const userMessage = [
       `Titre du projet : ${parsedInput.title}`,
       '',
@@ -137,6 +145,14 @@ const DECOMPOSITION_SCHEMA = {
         type: Type.OBJECT,
         properties: {
           title: { type: Type.STRING },
+          /** Always produced. Visual block — what the camera sees. */
+          action: { type: Type.STRING },
+          /**
+           * Filled in auto-mode (generateDialogues=true). Empty string when
+           * the user is in expert mode and will write the lines themselves.
+           */
+          dialogue: { type: Type.STRING },
+          /** Legacy combined blob (action + dialogue) for backward compat. */
           script: { type: Type.STRING },
           characterNames: {
             type: Type.ARRAY,
@@ -147,7 +163,7 @@ const DECOMPOSITION_SCHEMA = {
             items: { type: Type.STRING },
           },
         },
-        required: ['title', 'script', 'characterNames', 'locationNames'],
+        required: ['title', 'action', 'dialogue', 'script', 'characterNames', 'locationNames'],
       },
     },
     characters: {
@@ -179,6 +195,8 @@ const DECOMPOSITION_SCHEMA = {
 interface RawDecomposition {
   scenes: Array<{
     title: string;
+    action: string;
+    dialogue: string;
     script: string;
     characterNames: string[];
     locationNames: string[];
@@ -189,6 +207,7 @@ interface RawDecomposition {
 
 function buildExtendSystemInstruction(
   input: z.infer<typeof extendInputSchema>,
+  generateDialogues: boolean,
 ): string {
   const previousScenes = input.existingScenes
     .sort((a, b) => a.order - b.order)
@@ -236,7 +255,12 @@ function buildExtendSystemInstruction(
       : '  - Le tableau "scenes" contient UNIQUEMENT les nouvelles scènes correspondant à la suite (1 à 5 max).',
     '  - Réutilise les noms EXACTS des personnages et lieux ci-dessus dès qu\'ils apparaissent dans la suite.',
     '  - "characters" / "locations" : N\'inclus QUE les NOUVEAUX personnages ou lieux qui apparaissent dans la SUITE et qui ne sont pas déjà connus. Tableau vide si rien de neuf.',
-    '  - Format scène : titre court factuel, script 3-8 lignes en français, dialogues "Nom — réplique" (uniquement ceux du texte).',
+    '  - "title" : court (3-6 mots).',
+    '  - "action" : ce qui se passe visuellement (2-5 lignes), sans dialogue.',
+    generateDialogues
+      ? '  - "dialogue" : répliques au format "Nom — réplique" une par ligne. Si la suite contient des dialogues, reprends-les ; sinon écris des répliques courtes plausibles cohérentes avec l\'action.'
+      : '  - "dialogue" : CHAÎNE VIDE (""). L\'utilisateur écrira les dialogues lui-même.',
+    '  - "script" : action + (dialogue éventuel) concaténés.',
     '',
     'Réponds UNIQUEMENT avec l\'objet JSON, aucun texte autour.',
   ]
@@ -244,7 +268,10 @@ function buildExtendSystemInstruction(
     .join('\n');
 }
 
-function buildSystemInstruction(targetSceneCount?: number): string {
+function buildSystemInstruction(
+  targetSceneCount: number | undefined,
+  generateDialogues: boolean,
+): string {
   const sceneRule = targetSceneCount
     ? `  - Découpe l'histoire en EXACTEMENT ${targetSceneCount} scène(s), dans l'ordre chronologique.`
     : '  - Découpe l\'histoire en 2 à 6 scènes maximum, dans l\'ordre chronologique.';
@@ -254,17 +281,19 @@ function buildSystemInstruction(targetSceneCount?: number): string {
     '',
     '=== RÈGLE DE FIDÉLITÉ (la plus importante) ===',
     'Tu dois rester STRICTEMENT FIDÈLE au texte fourni par l\'utilisateur.',
-    '  - N\'invente PAS de personnages, de lieux, de dialogues ou d\'événements absents du texte.',
-    '  - Si un détail n\'est pas dans le texte, ne le rajoute pas — laisse le champ vide ou minimal.',
-    '  - Tes "scripts" reformulent UNIQUEMENT ce qui est dans l\'histoire, en gardant le même fil. Aucune extrapolation narrative.',
-    '  - Les dialogues que tu écris doivent reprendre les paroles présentes dans le texte. Si l\'utilisateur n\'a pas écrit de dialogue pour un moment, n\'en invente pas — décris simplement l\'action en 1 phrase.',
-    '  - Si une description visuelle (look d\'un personnage, ambiance d\'un lieu) n\'est pas donnée, écris "non précisé" plutôt que d\'inventer.',
+    '  - N\'invente PAS de personnages, de lieux ou d\'événements absents du texte.',
+    '  - Si un détail n\'est pas dans le texte, ne le rajoute pas.',
+    '  - Tes scènes reformulent UNIQUEMENT ce qui est dans l\'histoire. Aucune extrapolation narrative.',
     '',
     '=== Règles de format ===',
     sceneRule,
     '  - Chaque scène = une unité de lieu + temps + intention présente dans le texte.',
-    '  - "title" : titre court de la scène (3-6 mots), descriptif et factuel.',
-    '  - "script" : 3 à 8 lignes, en français. Dialogues du texte préfixés par le nom du personnage ("Marie — Tu es là ?"). Si pas de dialogue dans le texte pour cette scène, écris une description courte de l\'action.',
+    '  - "title" : titre court (3-6 mots), descriptif et factuel.',
+    '  - "action" : ce qui se passe visuellement à l\'écran — placement, mouvement, regards, actions physiques. 2 à 5 lignes en français, sans dialogue.',
+    generateDialogues
+      ? '  - "dialogue" : les répliques de la scène, format "Nom — réplique" une par ligne. Reprends les répliques de l\'histoire si présentes ; sinon, écris des répliques courtes et plausibles cohérentes avec l\'action et les personnages. Maximum 6 répliques par scène.'
+      : '  - "dialogue" : laisse une CHAÎNE VIDE (""). L\'utilisateur écrira lui-même les dialogues.',
+    '  - "script" : reprends action + (dialogue s\'il existe) en un seul bloc — utile pour la rétrocompatibilité.',
     '  - "characterNames" : noms des personnages PRÉSENTS dans cette scène, extraits TELS QUELS du texte.',
     '  - "locationNames" : noms des lieux mentionnés dans le texte pour cette scène.',
     '',

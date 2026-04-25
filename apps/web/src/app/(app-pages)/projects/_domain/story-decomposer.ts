@@ -20,6 +20,11 @@ export interface DecomposeStoryInput {
   story: string;
   /** Cible de nombre de scènes (1-10). Défaut côté serveur si absent. */
   targetSceneCount?: number;
+  /**
+   * Auto-mode : l'IA génère aussi les dialogues. Expert-mode (false) :
+   * seule l'action est produite, l'utilisateur écrira les dialogues.
+   */
+  generateDialogues?: boolean;
 }
 
 /**
@@ -40,6 +45,8 @@ export interface ExtendStoryInput {
   targetSceneCount?: number;
   /** ID du projet où injecter directement les nouvelles scènes en DB. */
   projectId?: string;
+  /** Idem decomposeStoryInput. */
+  generateDialogues?: boolean;
 }
 
 export interface ExistingSceneContext {
@@ -61,6 +68,11 @@ export interface StoryDecomposition {
 
 export interface SceneDraft {
   title: string;
+  /** What happens visually in this scene (auto-mode and expert-mode both). */
+  action: string;
+  /** Spoken lines, only filled when generateDialogues=true. */
+  dialogue: string;
+  /** Legacy combined blob, kept for migration / backward compat. */
   script: string;
   /** Names mentioned in this scene — matched against the project catalog. */
   characterNames: string[];

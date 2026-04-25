@@ -12,6 +12,7 @@ import { Plus, Sparkles } from 'lucide-react';
 import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { geminiStoryDecomposer } from '../_domain/gemini-story-decomposer';
+import { DialogueModeToggle } from './DialogueModeToggle';
 import type {
   ProjectCharacter,
   ProjectDetail,
@@ -54,6 +55,7 @@ export function ContinueStoryPanel({
   const [continuation, setContinuation] = useState('');
   const [targetCount, setTargetCount] = useState(DEFAULT_NEW_SCENES);
   const [target, setTarget] = useState<AppendTarget>({ kind: 'lastEpisode' });
+  const [autoDialogues, setAutoDialogues] = useState(true);
   const [decomposition, setDecomposition] = useState<StoryDecomposition | null>(
     null,
   );
@@ -85,6 +87,7 @@ export function ContinueStoryPanel({
           description: l.description,
         })),
         targetSceneCount: targetCount,
+        generateDialogues: autoDialogues,
       });
       setDecomposition(result);
       toast.success(
@@ -165,6 +168,11 @@ export function ContinueStoryPanel({
               onValueChange={([v]) => setTargetCount(v)}
             />
           </div>
+
+          <DialogueModeToggle
+            autoDialogues={autoDialogues}
+            onChange={setAutoDialogues}
+          />
 
           {/* Target episode picker */}
           {episodes.length > 0 && (

@@ -8,6 +8,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import {
   enrichSceneAction,
+  generateDialogueAction,
   sequenceSceneAction,
   updateSceneAction,
   type SceneEditView,
@@ -17,6 +18,7 @@ import {
   ArrowLeft,
   Layers,
   ListOrdered,
+  MessageCircle,
   Save,
   Sparkles,
 } from 'lucide-react';
@@ -64,6 +66,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const [isSaving, startSaving] = useTransition();
   const [isEnriching, setIsEnriching] = useState(false);
   const [isSequencing, setIsSequencing] = useState(false);
+  const [isGeneratingDialogue, setIsGeneratingDialogue] = useState(false);
 
   const style: StylePreset = stylePresetById(view.projectStyle) ?? {
     id: 'natural',
@@ -111,6 +114,49 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
       }
       toast.success('Scène enregistrée');
     });
+  };
+
+  const generateDialogue = async () => {
+    if (!action.trim()) {
+      toast.error('Écris d\'abord l\'action — le dialogue en découle.');
+      return;
+    }
+    if (view.characters.length === 0) {
+      toast.error(
+        'Aucun personnage dans le projet. Ajoutes-en avant de générer du dialogue.',
+      );
+      return;
+    }
+    if (
+      dialogue.trim() &&
+      !confirm('Cela va remplacer le dialogue existant. Continuer ?')
+    ) {
+      return;
+    }
+    setIsGeneratingDialogue(true);
+    try {
+      const res = await generateDialogueAction({
+        action,
+        characters: view.characters.map((c) => ({
+          name: c.name,
+          description: c.description,
+        })),
+        styleId: view.projectStyle,
+        sceneTitle: title,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      if (res?.data?.dialogue !== undefined) {
+        setDialogue(res.data.dialogue);
+        toast.success('Dialogue généré');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec');
+    } finally {
+      setIsGeneratingDialogue(false);
+    }
   };
 
   const enrich = async () => {
@@ -284,12 +330,34 @@ Paul lève les yeux de son livre."
         {/* Dialogue */}
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <ListOrdered className="size-4 text-primary" /> Dialogue
-            </CardTitle>
-            <p className="text-xs text-muted-foreground">
-              Une réplique par ligne. Format : <code>Nom — réplique</code>.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <ListOrdered className="size-4 text-primary" /> Dialogue
+                </CardTitle>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Une réplique par ligne. Format :{' '}
+                  <code>Nom — réplique</code>.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={generateDialogue}
+                disabled={
+                  isGeneratingDialogue || isEnriching || isSequencing
+                }
+                title="Générer le dialogue depuis l'action et le cast"
+              >
+                {isGeneratingDialogue ? (
+                  <Spinner className="mr-1 size-3.5" />
+                ) : (
+                  <MessageCircle className="mr-1 size-3.5" />
+                )}
+                Générer
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="space-y-3">
             <Textarea

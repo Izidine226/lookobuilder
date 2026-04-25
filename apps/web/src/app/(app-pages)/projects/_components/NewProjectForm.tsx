@@ -14,6 +14,7 @@ import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { geminiStoryDecomposer } from '../_domain/gemini-story-decomposer';
 import type { StoryDecomposition } from '../_domain/story-decomposer';
+import { DialogueModeToggle } from './DialogueModeToggle';
 
 /**
  * Two-phase flow:
@@ -28,6 +29,7 @@ export function NewProjectForm() {
   const [title, setTitle] = useState('');
   const [story, setStory] = useState('');
   const [targetCount, setTargetCount] = useState(4);
+  const [autoDialogues, setAutoDialogues] = useState(true);
   const [decomposition, setDecomposition] = useState<StoryDecomposition | null>(
     null,
   );
@@ -45,6 +47,7 @@ export function NewProjectForm() {
         title: title.trim(),
         story: story.trim(),
         targetSceneCount: targetCount,
+        generateDialogues: autoDialogues,
       });
       setDecomposition(result);
       toast.success(
@@ -123,6 +126,11 @@ export function NewProjectForm() {
               onValueChange={([v]) => setTargetCount(v)}
             />
           </div>
+
+          <DialogueModeToggle
+            autoDialogues={autoDialogues}
+            onChange={setAutoDialogues}
+          />
 
           <div className="flex justify-end">
             <Button

@@ -197,7 +197,9 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
 
 const sceneDraftSchema = z.object({
   title: z.string(),
-  script: z.string(),
+  script: z.string().default(''),
+  action: z.string().default(''),
+  dialogue: z.string().default(''),
   characterNames: z.array(z.string()).default([]),
   locationNames: z.array(z.string()).default([]),
 });
@@ -293,6 +295,8 @@ export const createProjectAction = authActionClient
         return {
           title: s.title,
           script: s.script,
+          action: s.action,
+          dialogue: s.dialogue,
           series_id: projectId,
           owner_id: ctx.userId,
           location_id: locId,
@@ -384,6 +388,8 @@ export const appendToProjectAction = authActionClient
         return {
           title: s.title,
           script: s.script,
+          action: s.action,
+          dialogue: s.dialogue,
           series_id: parsedInput.projectId,
           owner_id: ctx.userId,
           location_id: locId,
