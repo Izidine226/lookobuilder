@@ -50,7 +50,7 @@ export const decomposeShotsAction = authActionClient
         contents: [{ role: 'user', parts: [{ text: userMessage }] }],
         config: {
           systemInstruction,
-          temperature: 0.4,
+          temperature: 0.2,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -166,21 +166,28 @@ function buildSystemInstruction(
     .join('\n');
 
   return [
-    'Tu es assistant réalisateur. Tu reçois un script de scène courte et tu le décomposes en PRISES (shots) prêtes à être tournées.',
+    'Tu es assistant réalisateur. Tu reçois un script de scène et tu le décomposes en PRISES (shots) prêtes à être tournées.',
     '',
-    'Personnages disponibles :',
+    '=== RÈGLE DE FIDÉLITÉ ===',
+    'Tu dois rester STRICTEMENT FIDÈLE au script fourni par l\'utilisateur.',
+    '  - N\'invente PAS d\'action, de dialogue, de personnage ou de prop absents du script.',
+    '  - Chaque prise correspond à un moment du script — n\'ajoute pas de prises pour des moments non décrits.',
+    '  - Si une description visuelle (placement, ambiance) n\'est pas dans le script, garde la note minimale et factuelle, ne brode pas.',
+    '  - Les dialogues du JSON doivent reprendre les répliques du script, pas en générer de nouvelles.',
+    '',
+    'Personnages disponibles (à utiliser UNIQUEMENT s\'ils apparaissent dans le script) :',
     charRoster || '  (aucun)',
-    input.props.length > 0 ? '\nObjets disponibles :\n' + propRoster : '',
+    input.props.length > 0 ? '\nObjets disponibles (idem) :\n' + propRoster : '',
     '',
-    'Contraintes :',
+    '=== Contraintes de format ===',
     input.targetShotCount
-      ? `  - Découpe la scène en EXACTEMENT ${input.targetShotCount} prise(s), dans l'ordre chronologique.`
-      : '  - Découpe la scène en 3 à 8 prises maximum, dans l\'ordre chronologique.',
-    '  - Chaque prise doit être une unité visuelle cohérente (un cadre, un moment).',
-    '  - Le tableau "characters" de chaque prise liste les personnages PRÉSENTS dans ce cadre, dans l\'ordre d\'importance visuelle — le premier sera traduit en <<<element_1>>>, le second en <<<element_2>>>, etc.',
+      ? `  - Découpe la scène en EXACTEMENT ${input.targetShotCount} prise(s), dans l'ordre chronologique du script (sauf si le script est trop court — dans ce cas génère moins).`
+      : '  - Découpe la scène en 3 à 8 prises maximum, dans l\'ordre chronologique du script.',
+    '  - Chaque prise = une unité visuelle (un cadre, un moment du script).',
+    '  - "characters" de chaque prise : personnages PRÉSENTS dans ce cadre, ordonnés par importance visuelle — le premier devient <<<element_1>>>, le second <<<element_2>>>, etc.',
     '  - Utilise EXACTEMENT les mentions "@Personnage N" / "@Objet N" ci-dessus, jamais les noms réels.',
-    '  - "dialogue" : la réplique ou la légende affichée sous la prise. Si pas de dialogue, mets une courte description ("Paul arrive en courant").',
-    '  - "placement" / "action" / "interaction" / "cameraNote" : notes de mise en scène courtes et visuelles, en anglais, 1 phrase chacune max.',
+    '  - "dialogue" : la réplique du script. Si pas de dialogue à ce moment, courte description factuelle (1 phrase).',
+    '  - "placement" / "action" / "interaction" / "cameraNote" : notes courtes en anglais (1 phrase max). Si non précisé dans le script, écris une note minimale neutre — n\'invente pas de détails.',
     '  - Réponds UNIQUEMENT avec le JSON demandé, aucun texte autour.',
   ]
     .filter(Boolean)
