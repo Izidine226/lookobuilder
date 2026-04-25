@@ -1,0 +1,190 @@
+/**
+ * Scene → Kling Omni compiler.
+ *
+ * Pure function. Takes the user's action + dialogue + project characters +
+ * project style + the cinematic shot tags they peppered, and produces a
+ * prompt that follows Kling Omni's grammar :
+ *
+ *   <<<element_N>>>   = character (visual identity)
+ *   <<<image_N>>>     = reference photo bound to a character or scene
+ *   <<<voice_N>>>     = voice ref (not yet collected, slot left for later)
+ *
+ * Conventions :
+ *   - First character mentioned gets element_1, then 2, 3…
+ *   - Each character whose project entry has an imageUrl gets a paired
+ *     image_N slot — kept in lockstep with element_N for clarity.
+ *   - Shot tags like [GP] are expanded inline to English prose
+ *     ("close-up on the face") so Omni reads them as framing notes.
+ *   - The project style block is prepended as cinematography header.
+ *
+ * SOLID :
+ *   - Pure function : easy to unit-test, no IO, no React.
+ *   - Provider-agnostic input shape : if we add another video model, we
+ *     swap the compileSceneToOmni() with a sibling function and the UI
+ *     swaps the export at one place.
+ */
+
+import type { StylePreset } from './style-presets';
+import type { ProjectCharacter } from './types';
+import {
+  shotPlanByTag,
+  SHOT_TAG_REGEX,
+} from './shot-plan-presets';
+
+export interface OmniSlot {
+  tag: string;
+  kind: 'element' | 'image' | 'voice';
+  index: number;
+  refId: string;
+  label: string;
+}
+
+export interface OmniCompileInput {
+  action: string;
+  dialogue: string;
+  characters: ProjectCharacter[];
+  style: StylePreset | null;
+}
+
+export interface OmniCompileResult {
+  /** The final Omni-grammar prompt, ready to paste into Kling. */
+  prompt: string;
+  slots: OmniSlot[];
+  /** Non-fatal hints surfaced to the UI (e.g. character not in catalog). */
+  warnings: string[];
+}
+
+/**
+ * Compile one scene into a Kling Omni prompt.
+ */
+export function compileSceneToOmni(
+  input: OmniCompileInput,
+): OmniCompileResult {
+  const slots: OmniSlot[] = [];
+  const warnings: string[] = [];
+
+  // 1. Identify which catalog characters appear in the scene text. We match
+  //    by exact name (case-insensitive) on the action and dialogue blobs.
+  //    Order = first appearance in (action ∥ dialogue) gives slot index.
+  const haystack = `${input.action}\n${input.dialogue}`.toLowerCase();
+  const charactersInOrder: ProjectCharacter[] = [];
+  const seen = new Set<string>();
+  for (const c of input.characters) {
+    const name = c.name.trim();
+    if (!name) continue;
+    const idx = haystack.indexOf(name.toLowerCase());
+    if (idx !== -1 && !seen.has(c.id)) {
+      seen.add(c.id);
+      charactersInOrder.push(c);
+    }
+  }
+  // Stable order by first appearance in text.
+  charactersInOrder.sort((a, b) => {
+    const ia = haystack.indexOf(a.name.toLowerCase());
+    const ib = haystack.indexOf(b.name.toLowerCase());
+    return ia - ib;
+  });
+
+  // 2. Allocate element_N + matching image_N for each found character.
+  const characterToElementTag = new Map<string, string>();
+  charactersInOrder.forEach((c, i) => {
+    const n = i + 1;
+    const elTag = `<<<element_${n}>>>`;
+    characterToElementTag.set(c.id, elTag);
+    slots.push({
+      tag: elTag,
+      kind: 'element',
+      index: n,
+      refId: c.id,
+      label: c.name,
+    });
+    if (c.imageUrl) {
+      const imgTag = `<<<image_${n}>>>`;
+      slots.push({
+        tag: imgTag,
+        kind: 'image',
+        index: n,
+        refId: c.id,
+        label: `${c.name} (réf. visuelle)`,
+      });
+    } else {
+      warnings.push(
+        `${c.name} n'a pas de photo de référence — la cohérence visuelle ne sera pas garantie.`,
+      );
+    }
+  });
+
+  // 3. Substitute names in action + dialogue with element tags, and expand
+  //    shot tags inline. We do these on the full text, line by line, so
+  //    multi-line beats keep their structure.
+  const replaceNames = (text: string): string => {
+    let out = text;
+    // Sort by descending name length to avoid partial replacements
+    // (e.g. "Anna Maria" before "Anna").
+    const sorted = [...charactersInOrder].sort(
+      (a, b) => b.name.length - a.name.length,
+    );
+    for (const c of sorted) {
+      const tag = characterToElementTag.get(c.id);
+      if (!tag) continue;
+      // Word-boundary, case-insensitive, but preserve newlines / punctuation.
+      // We escape regex specials in the name first.
+      const safe = c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`\\b${safe}\\b`, 'gi'), tag);
+    }
+    return out;
+  };
+
+  const expandShotTags = (text: string): string =>
+    text.replace(SHOT_TAG_REGEX, (full) => {
+      const tagId = full.replace(/[\[\]]/g, '');
+      const preset = shotPlanByTag(tagId);
+      return preset ? `(${preset.prompt})` : full;
+    });
+
+  const compiledAction = expandShotTags(replaceNames(input.action.trim()));
+  const compiledDialogue = expandShotTags(replaceNames(input.dialogue.trim()));
+
+  // 4. Assemble the prompt. Format kept simple : a header (style + element
+  //    legend), then the action block, then the dialogue block, then the
+  //    list of references at the bottom for the operator's convenience.
+  const parts: string[] = [];
+
+  // Element legend so Kling knows what each tag is supposed to look like.
+  if (charactersInOrder.length > 0) {
+    parts.push('## Cast');
+    for (const c of charactersInOrder) {
+      const tag = characterToElementTag.get(c.id) ?? '';
+      const desc = c.description.trim() || 'pas de description visuelle';
+      parts.push(`${tag} = ${c.name} — ${desc}`);
+    }
+  }
+
+  if (input.style && input.style.id !== 'natural') {
+    parts.push('', '## Style');
+    parts.push(input.style.prompt);
+  }
+
+  if (compiledAction) {
+    parts.push('', '## Action');
+    parts.push(compiledAction);
+  }
+
+  if (compiledDialogue) {
+    parts.push('', '## Dialogue');
+    parts.push(compiledDialogue);
+  }
+
+  // Reference image list (image_N tags) so Kling Omni binds slots properly.
+  const imageSlots = slots.filter((s) => s.kind === 'image');
+  if (imageSlots.length > 0) {
+    parts.push('', '## References');
+    for (const s of imageSlots) {
+      parts.push(`${s.tag} = ${s.label}`);
+    }
+  }
+
+  const prompt = parts.join('\n').trim();
+
+  return { prompt, slots, warnings };
+}

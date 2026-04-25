@@ -23,6 +23,13 @@ const MODEL = 'gemini-2.5-flash';
 // Scene loader (used by /projects/[id]/scenes/[sceneId])
 // ---------------------------------------------------------------------------
 
+export interface SceneEditViewCharacter {
+  id: string;
+  name: string;
+  description: string;
+  imageUrl: string | null;
+}
+
 export interface SceneEditView {
   projectId: string;
   projectStyle: string;
@@ -33,6 +40,8 @@ export interface SceneEditView {
     action: string;
     dialogue: string;
   };
+  /** Project-level cast available for Omni element/image slot allocation. */
+  characters: SceneEditViewCharacter[];
 }
 
 export async function getSceneEditView(
@@ -53,6 +62,26 @@ export async function getSceneEditView(
   if (!data) return null;
   // biome-ignore lint/suspicious/noExplicitAny: untyped row
   const row = data as any;
+
+  // Fetch the project's character catalog so the Omni compiler can
+  // allocate <<<element_N>>> + <<<image_N>>> slots for each one mentioned.
+  const { data: charsData } = await supabase
+    .from('characters')
+    // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
+    .select('id, name, description, image_url' as any)
+    .eq('series_id', row.series_id)
+    .order('created_at', { ascending: true });
+
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
+  const characters: SceneEditViewCharacter[] = ((charsData ?? []) as any[]).map(
+    (c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description ?? '',
+      imageUrl: c.image_url ?? null,
+    }),
+  );
+
   return {
     projectId: row.series_id,
     projectStyle: row.series?.style ?? 'natural',
@@ -63,6 +92,7 @@ export async function getSceneEditView(
       action: row.action ?? '',
       dialogue: row.dialogue ?? '',
     },
+    characters,
   };
 }
 

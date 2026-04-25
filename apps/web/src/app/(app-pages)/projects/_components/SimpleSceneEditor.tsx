@@ -21,13 +21,15 @@ import {
   Sparkles,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useRef, useState, useTransition } from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { actionPresets } from '../_domain/action-presets';
+import { compileSceneToOmni } from '../_domain/omni-compiler';
 import {
   stylePresetById,
   type StylePreset,
 } from '../_domain/style-presets';
+import { OmniPromptPanel } from './OmniPromptPanel';
 import { ShotPlanPicker } from './ShotPlanPicker';
 
 interface SimpleSceneEditorProps {
@@ -66,6 +68,19 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     tagline: '',
     prompt: '',
   };
+
+  // Live Omni compilation. Recomputes whenever action/dialogue/style/cast
+  // change. Pure function → no IO, safe in render.
+  const omni = useMemo(
+    () =>
+      compileSceneToOmni({
+        action,
+        dialogue,
+        characters: view.characters,
+        style,
+      }),
+    [action, dialogue, view.characters, style],
+  );
 
   const dirty =
     title !== view.scene.title ||
@@ -299,6 +314,11 @@ Paul lève les yeux de son livre."
             {style.tagline}
           </span>
         )}
+      </div>
+
+      {/* Live Omni-compatible prompt */}
+      <div className="mt-4">
+        <OmniPromptPanel result={omni} />
       </div>
 
       {/* Beats timeline */}
