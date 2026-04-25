@@ -1,0 +1,277 @@
+'use client';
+
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  createEpisodeAction,
+  deleteEpisodeAction,
+  updateEpisodeAction,
+} from '@/data/user/projects';
+import { cn } from '@/lib/utils';
+import {
+  ChevronDown,
+  ChevronRight,
+  FilmIcon,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useState, useTransition } from 'react';
+import { toast } from 'sonner';
+import type { ProjectEpisode } from '../_domain/types';
+
+interface EpisodesListProps {
+  projectId: string;
+  episodes: ProjectEpisode[];
+}
+
+/**
+ * Project hub — primary view. Lists episodes with their scenes nested inside,
+ * collapsible. Each scene links to the scene editor.
+ *
+ * Design choice: scenes don't have their own page — they live under their
+ * episode visually, but the scene editor URL stays /projects/[id]/scenes/[id]
+ * (sceneId is globally unique, no need to encode the episode in the URL).
+ */
+export function EpisodesList({ projectId, episodes }: EpisodesListProps) {
+  const router = useRouter();
+  const [openEpisodes, setOpenEpisodes] = useState<Set<string>>(
+    () => new Set(episodes.map((e) => e.id)),
+  );
+  const [isCreating, startCreating] = useTransition();
+
+  const toggle = (id: string) =>
+    setOpenEpisodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const addEpisode = () =>
+    startCreating(async () => {
+      const res = await createEpisodeAction({ projectId });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      toast.success('Épisode créé');
+      router.refresh();
+    });
+
+  if (episodes.length === 0) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="flex flex-col items-center gap-3 p-8 text-center">
+          <FilmIcon className="size-8 text-muted-foreground" />
+          <p className="text-sm text-muted-foreground">
+            Aucun épisode dans ce projet.
+          </p>
+          <Button onClick={addEpisode} disabled={isCreating}>
+            {isCreating ? (
+              <Spinner className="mr-1 size-4" />
+            ) : (
+              <Plus className="mr-1 size-4" />
+            )}
+            Créer un épisode
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {episodes.map((ep) => (
+        <EpisodeCard
+          key={ep.id}
+          projectId={projectId}
+          episode={ep}
+          isOpen={openEpisodes.has(ep.id)}
+          onToggle={() => toggle(ep.id)}
+        />
+      ))}
+
+      <div className="flex justify-center">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={addEpisode}
+          disabled={isCreating}
+        >
+          {isCreating ? (
+            <Spinner className="mr-1 size-4" />
+          ) : (
+            <Plus className="mr-1 size-4" />
+          )}
+          Ajouter un épisode
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Episode card — collapsible header + nested scenes
+// ---------------------------------------------------------------------------
+
+function EpisodeCard({
+  projectId,
+  episode,
+  isOpen,
+  onToggle,
+}: {
+  projectId: string;
+  episode: ProjectEpisode;
+  isOpen: boolean;
+  onToggle: () => void;
+}) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(episode.title);
+  const [isPending, startTransition] = useTransition();
+
+  const saveTitle = () => {
+    const t = draftTitle.trim();
+    if (!t || t === episode.title) {
+      setEditing(false);
+      return;
+    }
+    startTransition(async () => {
+      const res = await updateEpisodeAction({
+        id: episode.id,
+        projectId,
+        title: t,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+      } else {
+        toast.success('Titre mis à jour');
+        setEditing(false);
+        router.refresh();
+      }
+    });
+  };
+
+  const remove = () => {
+    if (
+      !confirm(
+        `Supprimer "${episode.title}" et ses ${episode.scenes.length} scène(s) ?`,
+      )
+    )
+      return;
+    startTransition(async () => {
+      const res = await deleteEpisodeAction({ id: episode.id, projectId });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+      } else {
+        toast.success('Épisode supprimé');
+        router.refresh();
+      }
+    });
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center gap-2 space-y-0 pb-3">
+        <button
+          type="button"
+          onClick={onToggle}
+          className="text-muted-foreground transition hover:text-foreground"
+          aria-label={isOpen ? 'Plier' : 'Déplier'}
+        >
+          {isOpen ? (
+            <ChevronDown className="size-4" />
+          ) : (
+            <ChevronRight className="size-4" />
+          )}
+        </button>
+
+        <span className="rounded bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tabular-nums text-primary">
+          Ep. {episode.order}
+        </span>
+
+        {editing ? (
+          <Input
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            onBlur={saveTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') saveTitle();
+              if (e.key === 'Escape') {
+                setDraftTitle(episode.title);
+                setEditing(false);
+              }
+            }}
+            disabled={isPending}
+            className="h-8 max-w-md text-sm"
+            autoFocus
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="group flex items-center gap-1.5 text-left"
+          >
+            <CardTitle className="text-base">{episode.title}</CardTitle>
+            <Pencil className="size-3 opacity-0 transition group-hover:opacity-60" />
+          </button>
+        )}
+
+        <span className="ml-auto text-xs text-muted-foreground">
+          {episode.scenes.length} scène{episode.scenes.length > 1 ? 's' : ''}
+        </span>
+
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          onClick={remove}
+          disabled={isPending}
+          aria-label="Supprimer l'épisode"
+        >
+          <Trash2 className="size-4" />
+        </Button>
+      </CardHeader>
+
+      {isOpen && (
+        <CardContent className="space-y-2 pt-0">
+          {episode.scenes.length === 0 ? (
+            <p className="rounded-md border border-dashed border-muted-foreground/30 px-3 py-3 text-center text-xs text-muted-foreground">
+              Aucune scène dans cet épisode. Continue l'histoire pour en
+              ajouter.
+            </p>
+          ) : (
+            episode.scenes.map((s) => (
+              <Link
+                key={s.id}
+                href={`/projects/${projectId}/scenes/${s.id}`}
+                className={cn(
+                  'block rounded-md border bg-muted/10 p-3 transition',
+                  'hover:border-primary/40 hover:bg-muted/30',
+                )}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold tabular-nums">
+                    Scène {s.order}
+                  </span>
+                  <span className="truncate text-sm font-medium">{s.title}</span>
+                  <span className="ml-auto text-[11px] text-muted-foreground">
+                    {s.shotCount} prise{s.shotCount > 1 ? 's' : ''}
+                  </span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                  {s.script || 'Aucun script.'}
+                </p>
+              </Link>
+            ))
+          )}
+        </CardContent>
+      )}
+    </Card>
+  );
+}

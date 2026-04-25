@@ -14,6 +14,7 @@ import type {
   Project,
   ProjectCharacter,
   ProjectDetail,
+  ProjectEpisode,
   ProjectLocation,
   ProjectScene,
 } from '@/app/(app-pages)/projects/_domain/types';
@@ -28,6 +29,7 @@ export async function listProjects(): Promise<Project[]> {
     .from('series')
     .select(
       `id, title, description, created_at, updated_at,
+       episodes:episodes(count),
        scenes:scenes(count),
        characters:characters(count),
        locations:locations(count)`,
@@ -58,6 +60,8 @@ export async function listProjects(): Promise<Project[]> {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
+    episodeCount: (r.episodes as any)?.[0]?.count ?? 0,
+    // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
     sceneCount: (r.scenes as any)?.[0]?.count ?? 0,
     // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
     characterCount: (r.characters as any)?.[0]?.count ?? 0,
@@ -82,10 +86,16 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
   if (seriesErr) throw new Error(seriesErr.message);
   if (!series) return null;
 
-  const [scenesRes, charsRes, locsRes] = await Promise.all([
+  const [episodesRes, scenesRes, charsRes, locsRes] = await Promise.all([
+    supabase
+      .from('episodes')
+      .select('id, title, recap, order_index')
+      .eq('series_id', id)
+      .order('order_index', { ascending: true }),
     supabase
       .from('scenes')
-      .select('id, title, script, created_at, shots:shots(count)')
+      // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
+      .select('id, title, script, created_at, episode_id, shots:shots(count)' as any)
       .eq('series_id', id)
       .order('created_at', { ascending: true }),
     supabase
@@ -102,18 +112,40 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       .order('created_at', { ascending: true }),
   ]);
 
+  if (episodesRes.error) throw new Error(episodesRes.error.message);
   if (scenesRes.error) throw new Error(scenesRes.error.message);
   if (charsRes.error) throw new Error(charsRes.error.message);
   if (locsRes.error) throw new Error(locsRes.error.message);
 
-  const scenes: ProjectScene[] = (scenesRes.data ?? []).map((s, i) => ({
-    id: s.id,
-    title: s.title,
-    script: s.script ?? '',
-    order: i + 1,
-    // biome-ignore lint/suspicious/noExplicitAny: count aggregate
-    shotCount: (s.shots as any)?.[0]?.count ?? 0,
+  // Group scenes under their episodes, preserve creation order within an episode.
+  const sceneCounters = new Map<string, number>();
+  const scenesByEpisode = new Map<string, ProjectScene[]>();
+  // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+  for (const s of (scenesRes.data ?? []) as any[]) {
+    const epId: string = s.episode_id;
+    const next = (sceneCounters.get(epId) ?? 0) + 1;
+    sceneCounters.set(epId, next);
+    const list = scenesByEpisode.get(epId) ?? [];
+    list.push({
+      id: s.id,
+      episodeId: epId,
+      title: s.title,
+      script: s.script ?? '',
+      order: next,
+      shotCount: (s.shots as any)?.[0]?.count ?? 0,
+    });
+    scenesByEpisode.set(epId, list);
+  }
+
+  const episodes: ProjectEpisode[] = (episodesRes.data ?? []).map((e) => ({
+    id: e.id,
+    title: e.title,
+    recap: e.recap ?? '',
+    order: e.order_index,
+    scenes: scenesByEpisode.get(e.id) ?? [],
   }));
+
+  const totalScenes = episodes.reduce((acc, e) => acc + e.scenes.length, 0);
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped rows
   const characters: ProjectCharacter[] = ((charsRes.data ?? []) as any[]).map((c) => ({
@@ -140,11 +172,12 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       story: row.story ?? '',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      sceneCount: scenes.length,
+      episodeCount: episodes.length,
+      sceneCount: totalScenes,
       characterCount: characters.length,
       locationCount: locations.length,
     },
-    scenes,
+    episodes,
     characters,
     locations,
   };
@@ -229,8 +262,22 @@ export const createProjectAction = authActionClient
       for (const l of insertedLocs ?? []) locNameToId.set(l.name, l.id);
     }
 
-    // 3. Insert scenes. We use the first matched location as scenes.location_id
-    //    so the existing scene builder has a location hint right away.
+    // 3. Create the first episode that will contain the decomposed scenes.
+    const { data: episode, error: epErr } = await supabase
+      .from('episodes')
+      .insert({
+        series_id: projectId,
+        owner_id: ctx.userId,
+        title: 'Épisode 1',
+        order_index: 1,
+      })
+      .select('id')
+      .single();
+    if (epErr) throw new Error(epErr.message);
+    const episodeId = episode.id;
+
+    // 4. Insert scenes attached to that episode. First matched location becomes
+    //    the scene's location_id so the scene builder has a hint right away.
     if (parsedInput.scenes.length > 0) {
       const rows = parsedInput.scenes.map((s) => {
         const firstLocName = s.locationNames[0];
@@ -241,7 +288,9 @@ export const createProjectAction = authActionClient
           series_id: projectId,
           owner_id: ctx.userId,
           location_id: locId,
-        };
+          // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
+          episode_id: episodeId,
+        } as any;
       });
       const { error: scenesErr } = await supabase.from('scenes').insert(rows);
       if (scenesErr) throw new Error(scenesErr.message);
@@ -264,6 +313,20 @@ const appendSchema = z.object({
   newLocations: z.array(suggestionSchema),
   /** Optional: append this chunk to series.story so the source stays complete. */
   appendStory: z.string().optional(),
+  /**
+   * Where to attach the new scenes:
+   *   - 'lastEpisode' : append to the project's most recent episode.
+   *   - 'newEpisode'  : create a brand new episode (next order_index).
+   *   - { episodeId } : explicit target.
+   * Defaults to 'lastEpisode'.
+   */
+  target: z
+    .union([
+      z.object({ kind: z.literal('lastEpisode') }),
+      z.object({ kind: z.literal('newEpisode'), title: z.string().optional() }),
+      z.object({ kind: z.literal('episode'), episodeId: z.string().uuid() }),
+    ])
+    .optional(),
 });
 
 export const appendToProjectAction = authActionClient
@@ -297,7 +360,15 @@ export const appendToProjectAction = authActionClient
     for (const l of allLocs ?? []) allLocByName.set(l.name, l.id);
     for (const [name, id] of locNameToId) allLocByName.set(name, id);
 
-    // 3. Append scenes.
+    // 3. Resolve target episode (create one if needed).
+    const targetEpisodeId = await resolveTargetEpisode(
+      supabase,
+      parsedInput.projectId,
+      ctx.userId,
+      parsedInput.target ?? { kind: 'lastEpisode' },
+    );
+
+    // 4. Append scenes attached to that episode.
     if (parsedInput.scenes.length > 0) {
       const rows = parsedInput.scenes.map((s) => {
         const firstLocName = s.locationNames[0];
@@ -308,7 +379,9 @@ export const appendToProjectAction = authActionClient
           series_id: parsedInput.projectId,
           owner_id: ctx.userId,
           location_id: locId,
-        };
+          // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
+          episode_id: targetEpisodeId,
+        } as any;
       });
       const { error } = await supabase.from('scenes').insert(rows);
       if (error) throw new Error(`scenes: ${error.message}`);
@@ -337,6 +410,63 @@ export const appendToProjectAction = authActionClient
     revalidatePath(`/projects/${parsedInput.projectId}`);
     return { projectId: parsedInput.projectId };
   });
+
+/**
+ * Resolve the episode the new scenes should be attached to.
+ * Creates an episode on demand for the 'newEpisode' branch, picks the
+ * highest-order one for 'lastEpisode'.
+ */
+async function resolveTargetEpisode(
+  supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
+  projectId: string,
+  ownerId: string,
+  target:
+    | { kind: 'lastEpisode' }
+    | { kind: 'newEpisode'; title?: string }
+    | { kind: 'episode'; episodeId: string },
+): Promise<string> {
+  if (target.kind === 'episode') return target.episodeId;
+
+  if (target.kind === 'lastEpisode') {
+    const { data, error } = await supabase
+      .from('episodes')
+      .select('id')
+      .eq('series_id', projectId)
+      .order('order_index', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(`episodes: ${error.message}`);
+    if (data) return data.id;
+    // Project has no episodes (shouldn't happen post-backfill) — fall through
+    // to creating one.
+  }
+
+  // newEpisode (or recovery): pick the next order_index.
+  const { data: maxRow } = await supabase
+    .from('episodes')
+    .select('order_index')
+    .eq('series_id', projectId)
+    .order('order_index', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const nextOrder = (maxRow?.order_index ?? 0) + 1;
+  const title =
+    target.kind === 'newEpisode' && target.title
+      ? target.title
+      : `Épisode ${nextOrder}`;
+  const { data: created, error: createErr } = await supabase
+    .from('episodes')
+    .insert({
+      series_id: projectId,
+      owner_id: ownerId,
+      title,
+      order_index: nextOrder,
+    })
+    .select('id')
+    .single();
+  if (createErr) throw new Error(`episodes: ${createErr.message}`);
+  return created.id;
+}
 
 async function insertNewCatalog(
   supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
@@ -372,6 +502,65 @@ async function insertNewCatalog(
   for (const r of inserted ?? []) out.set(r.name, r.id);
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Episodes — direct CRUD (used by the hub UI)
+// ---------------------------------------------------------------------------
+
+export const createEpisodeAction = authActionClient
+  .schema(
+    z.object({
+      projectId: z.string().uuid(),
+      title: z.string().min(1).max(200).optional(),
+    }),
+  )
+  .action(async ({ parsedInput, ctx }) => {
+    const supabase = await createSupabaseClient();
+    const id = await resolveTargetEpisode(
+      supabase,
+      parsedInput.projectId,
+      ctx.userId,
+      { kind: 'newEpisode', title: parsedInput.title },
+    );
+    revalidatePath(`/projects/${parsedInput.projectId}`);
+    return { id };
+  });
+
+export const updateEpisodeAction = authActionClient
+  .schema(
+    z.object({
+      id: z.string().uuid(),
+      projectId: z.string().uuid(),
+      title: z.string().min(1).max(200).optional(),
+      recap: z.string().optional(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    const patch: Record<string, string> = {};
+    if (parsedInput.title !== undefined) patch.title = parsedInput.title;
+    if (parsedInput.recap !== undefined) patch.recap = parsedInput.recap;
+    const { error } = await supabase
+      .from('episodes')
+      .update(patch)
+      .eq('id', parsedInput.id);
+    if (error) throw new Error(error.message);
+    revalidatePath(`/projects/${parsedInput.projectId}`);
+    return { id: parsedInput.id };
+  });
+
+export const deleteEpisodeAction = authActionClient
+  .schema(z.object({ id: z.string().uuid(), projectId: z.string().uuid() }))
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    const { error } = await supabase
+      .from('episodes')
+      .delete()
+      .eq('id', parsedInput.id);
+    if (error) throw new Error(error.message);
+    revalidatePath(`/projects/${parsedInput.projectId}`);
+    return { id: parsedInput.id };
+  });
 
 // ---------------------------------------------------------------------------
 // Update (title + story)

@@ -149,6 +149,47 @@ export type Database = {
         }
         Relationships: []
       }
+      episodes: {
+        Row: {
+          created_at: string
+          id: string
+          order_index: number
+          owner_id: string | null
+          recap: string
+          series_id: string
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          order_index?: number
+          owner_id?: string | null
+          recap?: string
+          series_id: string
+          title?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          order_index?: number
+          owner_id?: string | null
+          recap?: string
+          series_id?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "episodes_series_id_fkey"
+            columns: ["series_id"]
+            isOneToOne: false
+            referencedRelation: "series"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       locations: {
         Row: {
           created_at: string
@@ -365,6 +406,7 @@ export type Database = {
       scenes: {
         Row: {
           created_at: string
+          episode_id: string
           id: string
           location_id: string | null
           order_index: number
@@ -376,6 +418,7 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          episode_id: string
           id?: string
           location_id?: string | null
           order_index?: number
@@ -387,6 +430,7 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          episode_id?: string
           id?: string
           location_id?: string | null
           order_index?: number
@@ -397,6 +441,13 @@ export type Database = {
           updated_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "scenes_episode_id_fkey"
+            columns: ["episode_id"]
+            isOneToOne: false
+            referencedRelation: "episodes"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "scenes_location_id_fkey"
             columns: ["location_id"]

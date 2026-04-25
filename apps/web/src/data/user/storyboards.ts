@@ -75,16 +75,56 @@ async function persistScene(
   await upsertCatalog('characters', payload.characters);
   await upsertCatalog('props', payload.props);
 
-  // 2. Upsert scene
+  // 2. Resolve the scene's episode (NOT NULL FK since the episodes migration).
+  //    If editing an existing scene, reuse its current episode_id. Otherwise
+  //    pick the project's first episode, creating one if the series has none.
+  const { data: existingScene } = await supabase
+    .from('scenes')
+    // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
+    .select('episode_id' as any)
+    .eq('id', payload.id)
+    .maybeSingle();
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row
+  let episodeId: string | null = (existingScene as any)?.episode_id ?? null;
+
+  if (!episodeId) {
+    const { data: ep } = await supabase
+      .from('episodes')
+      .select('id')
+      .eq('series_id', seriesId)
+      .order('order_index', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    episodeId = ep?.id ?? null;
+  }
+
+  if (!episodeId) {
+    const { data: createdEp, error: epErr } = await supabase
+      .from('episodes')
+      .insert({
+        series_id: seriesId,
+        owner_id: userId,
+        title: 'Épisode 1',
+        order_index: 1,
+      })
+      .select('id')
+      .single();
+    if (epErr) throw new Error(`episodes: ${epErr.message}`);
+    episodeId = createdEp.id;
+  }
+
+  // 3. Upsert scene
   const { error: sceneErr } = await supabase.from('scenes').upsert(
     {
       id: payload.id,
       series_id: seriesId,
+      // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
+      episode_id: episodeId,
       location_id: payload.locationId,
       owner_id: userId,
       title: payload.title,
       script: payload.script,
-    },
+    } as any,
     { onConflict: 'id' },
   );
   if (sceneErr) throw new Error(`scenes: ${sceneErr.message}`);

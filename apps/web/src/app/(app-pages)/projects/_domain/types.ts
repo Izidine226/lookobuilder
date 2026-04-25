@@ -12,13 +12,23 @@ export interface Project {
   story: string;
   createdAt: string;
   updatedAt: string;
+  episodeCount: number;
   sceneCount: number;
   characterCount: number;
   locationCount: number;
 }
 
+export interface ProjectEpisode {
+  id: Id;
+  title: string;
+  recap: string;
+  order: number;
+  scenes: ProjectScene[];
+}
+
 export interface ProjectScene {
   id: Id;
+  episodeId: Id;
   title: string;
   script: string;
   order: number;
@@ -41,7 +51,7 @@ export interface ProjectLocation {
 
 export interface ProjectDetail {
   project: Project;
-  scenes: ProjectScene[];
+  episodes: ProjectEpisode[];
   characters: ProjectCharacter[];
   locations: ProjectLocation[];
 }

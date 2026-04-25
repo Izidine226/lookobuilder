@@ -17,7 +17,7 @@ import type {
 } from '../_domain/types';
 import { CatalogPhotoPanel } from './CatalogPhotoPanel';
 import { ContinueStoryPanel } from './ContinueStoryPanel';
-import { ScenesList } from './ScenesList';
+import { EpisodesList } from './EpisodesList';
 
 /**
  * Hub central d'un projet. 4 onglets :
@@ -53,18 +53,19 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
         <div>
           <h1 className="text-2xl font-semibold">{detail.project.title}</h1>
           <p className="text-xs text-muted-foreground">
-            {detail.scenes.length} scène{detail.scenes.length > 1 ? 's' : ''} ·
+            {detail.episodes.length} épisode{detail.episodes.length > 1 ? 's' : ''} ·
+            {' '}{detail.project.sceneCount} scène{detail.project.sceneCount > 1 ? 's' : ''} ·
             {' '}{detail.characters.length} personnage{detail.characters.length > 1 ? 's' : ''} ·
             {' '}{detail.locations.length} lieu{detail.locations.length > 1 ? 'x' : ''}
           </p>
         </div>
       </header>
 
-      <Tabs defaultValue="scenes">
+      <Tabs defaultValue="episodes">
         <TabsList className="grid w-full grid-cols-5 sm:w-auto">
-          <TabsTrigger value="scenes" className="gap-1.5">
-            <FilmIcon className="size-3.5" /> Scènes
-            <Badge count={detail.scenes.length} />
+          <TabsTrigger value="episodes" className="gap-1.5">
+            <FilmIcon className="size-3.5" /> Épisodes
+            <Badge count={detail.episodes.length} />
           </TabsTrigger>
           <TabsTrigger value="characters" className="gap-1.5">
             <Users className="size-3.5" /> Personnages
@@ -82,8 +83,11 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="scenes" className="mt-4">
-          <ScenesList projectId={detail.project.id} scenes={detail.scenes} />
+        <TabsContent value="episodes" className="mt-4">
+          <EpisodesList
+            projectId={detail.project.id}
+            episodes={detail.episodes}
+          />
         </TabsContent>
 
         <TabsContent value="characters" className="mt-4">
@@ -109,7 +113,7 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
         <TabsContent value="continue" className="mt-4">
           <ContinueStoryPanel
             project={detail.project}
-            scenes={detail.scenes}
+            episodes={detail.episodes}
             characters={detail.characters}
             locations={detail.locations}
           />

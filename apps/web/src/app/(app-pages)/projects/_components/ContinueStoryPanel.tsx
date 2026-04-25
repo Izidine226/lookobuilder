@@ -15,17 +15,21 @@ import { geminiStoryDecomposer } from '../_domain/gemini-story-decomposer';
 import type {
   ProjectCharacter,
   ProjectDetail,
+  ProjectEpisode,
   ProjectLocation,
-  ProjectScene,
 } from '../_domain/types';
 import type { StoryDecomposition } from '../_domain/story-decomposer';
 
 interface ContinueStoryPanelProps {
   project: ProjectDetail['project'];
-  scenes: ProjectScene[];
+  episodes: ProjectEpisode[];
   characters: ProjectCharacter[];
   locations: ProjectLocation[];
 }
+
+type AppendTarget =
+  | { kind: 'lastEpisode' }
+  | { kind: 'newEpisode' };
 
 const DEFAULT_NEW_SCENES = 2;
 
@@ -38,13 +42,18 @@ const DEFAULT_NEW_SCENES = 2;
  */
 export function ContinueStoryPanel({
   project,
-  scenes,
+  episodes,
   characters,
   locations,
 }: ContinueStoryPanelProps) {
   const router = useRouter();
+  // Flatten scenes from all episodes for the LLM context (chronological).
+  const allScenes = episodes.flatMap((e) => e.scenes);
+  const lastEpisode = episodes[episodes.length - 1];
+
   const [continuation, setContinuation] = useState('');
   const [targetCount, setTargetCount] = useState(DEFAULT_NEW_SCENES);
+  const [target, setTarget] = useState<AppendTarget>({ kind: 'lastEpisode' });
   const [decomposition, setDecomposition] = useState<StoryDecomposition | null>(
     null,
   );
@@ -62,10 +71,10 @@ export function ContinueStoryPanel({
         title: project.title,
         previousStory: project.story,
         continuation: continuation.trim(),
-        existingScenes: scenes.map((s) => ({
+        existingScenes: allScenes.map((s, i) => ({
           title: s.title,
           script: s.script,
-          order: s.order,
+          order: i + 1,
         })),
         existingCharacters: characters.map((c) => ({
           name: c.name,
@@ -98,6 +107,7 @@ export function ContinueStoryPanel({
           newCharacters: decomposition.suggestedCharacters,
           newLocations: decomposition.suggestedLocations,
           appendStory: continuation.trim(),
+          target,
         });
         if (res?.serverError) {
           toast.error(res.serverError);
@@ -114,18 +124,20 @@ export function ContinueStoryPanel({
     });
   };
 
-  const lastSceneTitle = scenes[scenes.length - 1]?.title ?? null;
+  const lastEpisodeTitle = lastEpisode?.title ?? null;
+  const lastEpisodeSceneCount = lastEpisode?.scenes.length ?? 0;
 
   return (
     <div className="space-y-5">
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Continuer l'histoire</CardTitle>
-          {lastSceneTitle && (
+          {lastEpisodeTitle && (
             <p className="text-xs text-muted-foreground">
-              Dernière scène existante :{' '}
-              <span className="font-medium">{lastSceneTitle}</span>. L'IA
-              partira de là pour proposer la suite.
+              Dernier épisode :{' '}
+              <span className="font-medium">{lastEpisodeTitle}</span>{' '}
+              ({lastEpisodeSceneCount} scène
+              {lastEpisodeSceneCount > 1 ? 's' : ''}). L'IA partira de là.
             </p>
           )}
         </CardHeader>
@@ -153,6 +165,45 @@ export function ContinueStoryPanel({
               onValueChange={([v]) => setTargetCount(v)}
             />
           </div>
+
+          {/* Target episode picker */}
+          {episodes.length > 0 && (
+            <div className="space-y-2">
+              <Label>Où ajouter ces scènes ?</Label>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTarget({ kind: 'lastEpisode' })}
+                  className={`flex-1 rounded-md border px-3 py-2 text-left text-xs transition ${
+                    target.kind === 'lastEpisode'
+                      ? 'border-primary bg-primary/5 ring-2 ring-primary/30'
+                      : 'border-border hover:border-muted-foreground/40'
+                  }`}
+                >
+                  <div className="font-medium">À la fin du dernier épisode</div>
+                  {lastEpisodeTitle && (
+                    <div className="text-muted-foreground">
+                      → {lastEpisodeTitle}
+                    </div>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTarget({ kind: 'newEpisode' })}
+                  className={`flex-1 rounded-md border px-3 py-2 text-left text-xs transition ${
+                    target.kind === 'newEpisode'
+                      ? 'border-primary bg-primary/5 ring-2 ring-primary/30'
+                      : 'border-border hover:border-muted-foreground/40'
+                  }`}
+                >
+                  <div className="font-medium">Dans un nouvel épisode</div>
+                  <div className="text-muted-foreground">
+                    → Épisode {episodes.length + 1}
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex justify-end">
             <Button type="button" onClick={extend} disabled={isExtending}>
@@ -191,7 +242,7 @@ export function ContinueStoryPanel({
                     className="rounded-md border bg-muted/10 p-3"
                   >
                     <p className="text-sm font-medium">
-                      {scenes.length + i + 1}. {s.title}
+                      {allScenes.length + i + 1}. {s.title}
                     </p>
                     <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">
                       {s.script}
