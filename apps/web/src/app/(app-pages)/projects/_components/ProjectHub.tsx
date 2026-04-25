@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { updateProjectAction } from '@/data/user/projects';
-import { FilmIcon, MapPin, ScrollText, Users } from 'lucide-react';
+import { FilmIcon, MapPin, PlusCircle, ScrollText, Users } from 'lucide-react';
 import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
@@ -16,6 +16,7 @@ import type {
   ProjectLocation,
 } from '../_domain/types';
 import { CatalogPhotoPanel } from './CatalogPhotoPanel';
+import { ContinueStoryPanel } from './ContinueStoryPanel';
 import { ScenesList } from './ScenesList';
 
 /**
@@ -60,7 +61,7 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
       </header>
 
       <Tabs defaultValue="scenes">
-        <TabsList className="grid w-full grid-cols-4 sm:w-auto">
+        <TabsList className="grid w-full grid-cols-5 sm:w-auto">
           <TabsTrigger value="scenes" className="gap-1.5">
             <FilmIcon className="size-3.5" /> Scènes
             <Badge count={detail.scenes.length} />
@@ -72,6 +73,9 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
           <TabsTrigger value="locations" className="gap-1.5">
             <MapPin className="size-3.5" /> Lieux
             <Badge count={detail.locations.length} />
+          </TabsTrigger>
+          <TabsTrigger value="continue" className="gap-1.5">
+            <PlusCircle className="size-3.5" /> Continuer
           </TabsTrigger>
           <TabsTrigger value="story" className="gap-1.5">
             <ScrollText className="size-3.5" /> Histoire
@@ -99,6 +103,15 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
             entries={detail.locations}
             onPatch={patchLocation}
             onCreate={addLocation}
+          />
+        </TabsContent>
+
+        <TabsContent value="continue" className="mt-4">
+          <ContinueStoryPanel
+            project={detail.project}
+            scenes={detail.scenes}
+            characters={detail.characters}
+            locations={detail.locations}
           />
         </TabsContent>
 

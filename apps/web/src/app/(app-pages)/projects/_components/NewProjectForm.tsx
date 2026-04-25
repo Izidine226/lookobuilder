@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Slider } from '@/components/ui/slider';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { createProjectAction } from '@/data/user/projects';
@@ -26,6 +27,7 @@ export function NewProjectForm() {
   const router = useRouter();
   const [title, setTitle] = useState('');
   const [story, setStory] = useState('');
+  const [targetCount, setTargetCount] = useState(4);
   const [decomposition, setDecomposition] = useState<StoryDecomposition | null>(
     null,
   );
@@ -42,6 +44,7 @@ export function NewProjectForm() {
       const result = await geminiStoryDecomposer.decompose({
         title: title.trim(),
         story: story.trim(),
+        targetSceneCount: targetCount,
       });
       setDecomposition(result);
       toast.success(
@@ -105,6 +108,19 @@ export function NewProjectForm() {
               onChange={(e) => setStory(e.target.value)}
               placeholder={`Ex: Marie reçoit un colis d'un livreur bizarre. Elle l'ouvre chez elle, découvre un vieux carnet, puis sort dans la rue. Paul, son voisin, la croise et lui demande ce qui se passe…`}
               rows={10}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label>
+              Nombre de scènes cible : <strong>{targetCount}</strong>
+            </Label>
+            <Slider
+              min={1}
+              max={10}
+              step={1}
+              value={[targetCount]}
+              onValueChange={([v]) => setTargetCount(v)}
             />
           </div>
 

@@ -253,6 +253,127 @@ export const createProjectAction = authActionClient
   });
 
 // ---------------------------------------------------------------------------
+// Append — insert NEW scenes / characters / locations into an existing project
+// without touching what's already there. Used by the "Continue the story" flow.
+// ---------------------------------------------------------------------------
+
+const appendSchema = z.object({
+  projectId: z.string().uuid(),
+  scenes: z.array(sceneDraftSchema),
+  newCharacters: z.array(suggestionSchema),
+  newLocations: z.array(suggestionSchema),
+  /** Optional: append this chunk to series.story so the source stays complete. */
+  appendStory: z.string().optional(),
+});
+
+export const appendToProjectAction = authActionClient
+  .schema(appendSchema)
+  .action(async ({ parsedInput, ctx }) => {
+    const supabase = await createSupabaseClient();
+
+    // 1. Insert only NEW catalog entries (the LLM should already have filtered
+    //    to "not in existing"). We still de-dupe by (project_id, name) to be safe.
+    const charNameToId = await insertNewCatalog(
+      supabase,
+      'characters',
+      parsedInput.projectId,
+      ctx.userId,
+      parsedInput.newCharacters,
+    );
+    const locNameToId = await insertNewCatalog(
+      supabase,
+      'locations',
+      parsedInput.projectId,
+      ctx.userId,
+      parsedInput.newLocations,
+    );
+
+    // 2. Resolve location names against the FULL catalog (existing + new).
+    const { data: allLocs } = await supabase
+      .from('locations')
+      .select('id, name')
+      .eq('series_id', parsedInput.projectId);
+    const allLocByName = new Map<string, string>();
+    for (const l of allLocs ?? []) allLocByName.set(l.name, l.id);
+    for (const [name, id] of locNameToId) allLocByName.set(name, id);
+
+    // 3. Append scenes.
+    if (parsedInput.scenes.length > 0) {
+      const rows = parsedInput.scenes.map((s) => {
+        const firstLocName = s.locationNames[0];
+        const locId = firstLocName ? allLocByName.get(firstLocName) ?? null : null;
+        return {
+          title: s.title,
+          script: s.script,
+          series_id: parsedInput.projectId,
+          owner_id: ctx.userId,
+          location_id: locId,
+        };
+      });
+      const { error } = await supabase.from('scenes').insert(rows);
+      if (error) throw new Error(`scenes: ${error.message}`);
+    }
+
+    // 4. Optionally append the new chunk to series.story for archival.
+    if (parsedInput.appendStory && parsedInput.appendStory.trim().length > 0) {
+      const { data: series } = await supabase
+        .from('series')
+        // biome-ignore lint/suspicious/noExplicitAny: story column
+        .select('story' as any)
+        .eq('id', parsedInput.projectId)
+        .maybeSingle();
+      // biome-ignore lint/suspicious/noExplicitAny: untyped row
+      const current = (series as any)?.story ?? '';
+      const next = current
+        ? `${current}\n\n${parsedInput.appendStory.trim()}`
+        : parsedInput.appendStory.trim();
+      await supabase
+        .from('series')
+        // biome-ignore lint/suspicious/noExplicitAny: story column
+        .update({ story: next } as any)
+        .eq('id', parsedInput.projectId);
+    }
+
+    revalidatePath(`/projects/${parsedInput.projectId}`);
+    return { projectId: parsedInput.projectId };
+  });
+
+async function insertNewCatalog(
+  supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
+  table: 'characters' | 'locations',
+  projectId: string,
+  ownerId: string,
+  entries: Array<{ name: string; description: string }>,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (entries.length === 0) return out;
+
+  // De-dupe against what's already in DB to avoid name clashes.
+  const { data: existing } = await supabase
+    .from(table)
+    .select('id, name')
+    .eq('series_id', projectId);
+  const existingNames = new Set((existing ?? []).map((e) => e.name));
+  const fresh = entries.filter((e) => !existingNames.has(e.name));
+  if (fresh.length === 0) return out;
+
+  const { data: inserted, error } = await supabase
+    .from(table)
+    .insert(
+      fresh.map((e) => ({
+        name: e.name,
+        description: e.description,
+        series_id: projectId,
+        owner_id: ownerId,
+      })),
+    )
+    .select('id, name');
+  if (error) throw new Error(`${table}: ${error.message}`);
+  for (const r of inserted ?? []) out.set(r.name, r.id);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Update (title + story)
 // ---------------------------------------------------------------------------
 

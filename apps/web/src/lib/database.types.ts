@@ -39,6 +39,7 @@ export type Database = {
           created_at: string
           description: string
           id: string
+          image_url: string | null
           name: string
           owner_id: string | null
           series_id: string
@@ -48,6 +49,7 @@ export type Database = {
           created_at?: string
           description?: string
           id?: string
+          image_url?: string | null
           name: string
           owner_id?: string | null
           series_id: string
@@ -57,6 +59,7 @@ export type Database = {
           created_at?: string
           description?: string
           id?: string
+          image_url?: string | null
           name?: string
           owner_id?: string | null
           series_id?: string
@@ -151,6 +154,7 @@ export type Database = {
           created_at: string
           description: string
           id: string
+          image_url: string | null
           name: string
           owner_id: string | null
           series_id: string
@@ -160,6 +164,7 @@ export type Database = {
           created_at?: string
           description?: string
           id?: string
+          image_url?: string | null
           name: string
           owner_id?: string | null
           series_id: string
@@ -169,6 +174,7 @@ export type Database = {
           created_at?: string
           description?: string
           id?: string
+          image_url?: string | null
           name?: string
           owner_id?: string | null
           series_id?: string
@@ -208,11 +214,119 @@ export type Database = {
         }
         Relationships: []
       }
+      prompt_assets: {
+        Row: {
+          category: string
+          created_at: string
+          description: string
+          id: string
+          image_url: string | null
+          name: string
+          owner_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          category?: string
+          created_at?: string
+          description?: string
+          id?: string
+          image_url?: string | null
+          name: string
+          owner_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          category?: string
+          created_at?: string
+          description?: string
+          id?: string
+          image_url?: string | null
+          name?: string
+          owner_id?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      prompt_characters: {
+        Row: {
+          created_at: string
+          description: string
+          id: string
+          image_asset_id: string | null
+          name: string
+          outfit: string
+          owner_id: string | null
+          traits: string
+          updated_at: string
+          voice: string
+        }
+        Insert: {
+          created_at?: string
+          description?: string
+          id?: string
+          image_asset_id?: string | null
+          name: string
+          outfit?: string
+          owner_id?: string | null
+          traits?: string
+          updated_at?: string
+          voice?: string
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          id?: string
+          image_asset_id?: string | null
+          name?: string
+          outfit?: string
+          owner_id?: string | null
+          traits?: string
+          updated_at?: string
+          voice?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "prompt_characters_image_asset_id_fkey"
+            columns: ["image_asset_id"]
+            isOneToOne: false
+            referencedRelation: "prompt_assets"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      prompt_scenes: {
+        Row: {
+          content: Json
+          created_at: string
+          id: string
+          owner_id: string | null
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          content?: Json
+          created_at?: string
+          id?: string
+          owner_id?: string | null
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          content?: Json
+          created_at?: string
+          id?: string
+          owner_id?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       props: {
         Row: {
           created_at: string
           description: string
           id: string
+          image_url: string | null
           name: string
           owner_id: string | null
           series_id: string
@@ -222,6 +336,7 @@ export type Database = {
           created_at?: string
           description?: string
           id?: string
+          image_url?: string | null
           name: string
           owner_id?: string | null
           series_id: string
@@ -231,6 +346,7 @@ export type Database = {
           created_at?: string
           description?: string
           id?: string
+          image_url?: string | null
           name?: string
           owner_id?: string | null
           series_id?: string
@@ -303,6 +419,7 @@ export type Database = {
           description: string
           id: string
           owner_id: string | null
+          story: string
           title: string
           updated_at: string
         }
@@ -311,6 +428,7 @@ export type Database = {
           description?: string
           id?: string
           owner_id?: string | null
+          story?: string
           title: string
           updated_at?: string
         }
@@ -319,6 +437,7 @@ export type Database = {
           description?: string
           id?: string
           owner_id?: string | null
+          story?: string
           title?: string
           updated_at?: string
         }
@@ -443,6 +562,11 @@ export type Database = {
           status: Database["public"]["Enums"]["shot_status"]
           updated_at: string
           variant_count: number
+          video_error: string | null
+          video_job_id: string | null
+          video_provider: string | null
+          video_status: Database["public"]["Enums"]["shot_video_status"]
+          video_url: string | null
         }
         Insert: {
           action?: string
@@ -458,6 +582,11 @@ export type Database = {
           status?: Database["public"]["Enums"]["shot_status"]
           updated_at?: string
           variant_count?: number
+          video_error?: string | null
+          video_job_id?: string | null
+          video_provider?: string | null
+          video_status?: Database["public"]["Enums"]["shot_video_status"]
+          video_url?: string | null
         }
         Update: {
           action?: string
@@ -473,6 +602,11 @@ export type Database = {
           status?: Database["public"]["Enums"]["shot_status"]
           updated_at?: string
           variant_count?: number
+          video_error?: string | null
+          video_job_id?: string | null
+          video_provider?: string | null
+          video_status?: Database["public"]["Enums"]["shot_video_status"]
+          video_url?: string | null
         }
         Relationships: [
           {
@@ -493,6 +627,7 @@ export type Database = {
     }
     Enums: {
       shot_status: "draft" | "generating" | "ready" | "error"
+      shot_video_status: "idle" | "queued" | "processing" | "ready" | "error"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -1169,6 +1304,7 @@ export const Constants = {
   public: {
     Enums: {
       shot_status: ["draft", "generating", "ready", "error"],
+      shot_video_status: ["idle", "queued", "processing", "ready", "error"],
     },
   },
   storage: {
