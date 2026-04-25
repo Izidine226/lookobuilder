@@ -15,6 +15,12 @@ import { createSupabaseClient } from '@/supabase-clients/server';
 import { GoogleGenAI, Type } from '@google/genai';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
+import { compileSceneToOmni } from '@/app/(app-pages)/projects/_domain/omni-compiler';
+import { NanoBananaSceneImageGenerator } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator';
+import type {
+  SceneImageGenerator,
+  SceneKeyframeReference,
+} from '@/app/(app-pages)/projects/_domain/scene-image-generator';
 import { stylePresetById } from '@/app/(app-pages)/projects/_domain/style-presets';
 
 const MODEL = 'gemini-2.5-flash';
@@ -37,6 +43,20 @@ export interface SceneEditViewLocation {
   imageUrl: string | null;
 }
 
+export type SceneImageStatus = 'idle' | 'generating' | 'ready' | 'error';
+
+export interface SceneImageVariant {
+  url: string;
+  createdAt: number;
+}
+
+export interface SceneEditViewImageState {
+  status: SceneImageStatus;
+  selectedUrl: string | null;
+  variants: SceneImageVariant[];
+  error: string | null;
+}
+
 export interface SceneEditView {
   projectId: string;
   projectStyle: string;
@@ -51,6 +71,8 @@ export interface SceneEditView {
   characters: SceneEditViewCharacter[];
   /** Project-level locations available as visual references. */
   locations: SceneEditViewLocation[];
+  /** Keyframe state — drives the Image-clé panel. */
+  image: SceneEditViewImageState;
 }
 
 export async function getSceneEditView(
@@ -59,9 +81,10 @@ export async function getSceneEditView(
   const supabase = await createSupabaseClient();
   const { data, error } = await supabase
     .from('scenes')
-    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols pending sync
+    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image cols
     .select(
       `id, title, action, dialogue, series_id, episode_id,
+       image_url, image_status, image_variants, image_error,
        series:series(style),
        episode:episodes(title)` as any,
     )
@@ -109,6 +132,17 @@ export async function getSceneEditView(
     }),
   );
 
+  // biome-ignore lint/suspicious/noExplicitAny: untyped jsonb
+  const rawVariants: any[] = Array.isArray(row.image_variants)
+    ? row.image_variants
+    : [];
+  const variants: SceneImageVariant[] = rawVariants
+    .filter((v) => typeof v?.url === 'string')
+    .map((v) => ({
+      url: v.url,
+      createdAt: typeof v.createdAt === 'number' ? v.createdAt : Date.now(),
+    }));
+
   return {
     projectId: row.series_id,
     projectStyle: row.series?.style ?? 'natural',
@@ -121,6 +155,12 @@ export async function getSceneEditView(
     },
     characters,
     locations,
+    image: {
+      status: (row.image_status ?? 'idle') as SceneImageStatus,
+      selectedUrl: row.image_url ?? null,
+      variants,
+      error: row.image_error ?? null,
+    },
   };
 }
 
@@ -247,6 +287,209 @@ export const enrichSceneAction = authActionClient
       );
     }
   });
+
+// ---------------------------------------------------------------------------
+// Generate scene keyframe — Nano Banana Pro composes a still per scene from
+// the Omni-compiled prompt + project reference photos. The user picks which
+// variant becomes the canonical keyframe (later fed to Kling for video).
+// ---------------------------------------------------------------------------
+
+const sceneImageGenerator: SceneImageGenerator = new NanoBananaSceneImageGenerator();
+
+export const generateSceneImagesAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      count: z.number().int().min(1).max(4).default(2),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+
+    // 1. Load scene + project context for the compiler.
+    const { data: row, error } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols
+      .select(
+        `id, title, action, dialogue, series_id,
+         series:series(style)` as any,
+      )
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!row) throw new Error('Scène introuvable.');
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const scene = row as any;
+    const projectId: string = scene.series_id;
+    const styleId: string = scene.series?.style ?? 'natural';
+
+    // 2. Load characters + locations with their reference photos.
+    const [charsRes, locsRes] = await Promise.all([
+      supabase
+        .from('characters')
+        // biome-ignore lint/suspicious/noExplicitAny: image_url
+        .select('id, name, description, image_url' as any)
+        .eq('series_id', projectId),
+      supabase
+        .from('locations')
+        // biome-ignore lint/suspicious/noExplicitAny: image_url
+        .select('id, name, description, image_url' as any)
+        .eq('series_id', projectId),
+    ]);
+    if (charsRes.error) throw new Error(charsRes.error.message);
+    if (locsRes.error) throw new Error(locsRes.error.message);
+
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const characters = ((charsRes.data ?? []) as any[]).map((c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description ?? '',
+      imageUrl: c.image_url ?? null,
+    }));
+
+    // 3. Compile Omni prompt for the LLM (same compiler the UI uses live).
+    const omni = compileSceneToOmni({
+      action: scene.action ?? '',
+      dialogue: scene.dialogue ?? '',
+      characters: characters.map((c) => ({
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        imageUrl: c.imageUrl,
+      })),
+      style: stylePresetById(styleId) ?? null,
+    });
+
+    if (!omni.prompt) {
+      throw new Error(
+        'La scène est vide — écris au moins l\'action avant de générer.',
+      );
+    }
+
+    // 4. Build the reference list. Only characters/locations actually
+    //    mentioned in the scene get their photos attached, in order of
+    //    first appearance, to keep the multimodal payload focused.
+    const haystack = `${scene.action ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
+    const usedRefs: SceneKeyframeReference[] = [];
+    const charsByOrder = [...characters]
+      .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
+      .sort((a, b) => {
+        const ia = haystack.indexOf(a.name.toLowerCase());
+        const ib = haystack.indexOf(b.name.toLowerCase());
+        return ia - ib;
+      });
+    for (const c of charsByOrder) {
+      if (!c.imageUrl) continue;
+      usedRefs.push({
+        label: c.name,
+        description: c.description,
+        imageUrl: c.imageUrl,
+        kind: 'character',
+      });
+    }
+
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const locations = ((locsRes.data ?? []) as any[])
+      .filter((l) => l.image_url && haystack.includes(l.name.toLowerCase()));
+    for (const l of locations) {
+      usedRefs.push({
+        label: l.name,
+        description: l.description ?? '',
+        imageUrl: l.image_url,
+        kind: 'location',
+      });
+    }
+
+    // 5. Mark scene as generating BEFORE the call so the UI can poll/show.
+    await updateSceneImage(supabase, parsedInput.sceneId, {
+      image_status: 'generating',
+      image_error: null,
+    });
+
+    // 6. Fan out N parallel calls, one per requested variant.
+    let outputs;
+    try {
+      outputs = await Promise.all(
+        Array.from({ length: parsedInput.count }, () =>
+          sceneImageGenerator.generate({
+            prompt: omni.prompt,
+            references: usedRefs,
+            aspectRatio: '9:16',
+          }),
+        ),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+      await updateSceneImage(supabase, parsedInput.sceneId, {
+        image_status: 'error',
+        image_error: msg,
+      });
+      throw new Error(msg);
+    }
+
+    // 7. Persist variants. We append to existing list rather than replacing
+    //    so the user can keep older drafts as they iterate.
+    const { data: existingRow } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: image_variants
+      .select('image_variants' as any)
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const prior: any[] = Array.isArray((existingRow as any)?.image_variants)
+      ? (existingRow as any).image_variants
+      : [];
+    const now = Date.now();
+    const newVariants = outputs.map((o, i) => ({
+      url: o.imageUrl,
+      createdAt: now + i,
+    }));
+    const merged = [...newVariants, ...prior].slice(0, 12); // cap to keep jsonb light
+
+    await updateSceneImage(supabase, parsedInput.sceneId, {
+      image_status: 'ready',
+      image_variants: merged,
+      image_error: null,
+    });
+
+    revalidatePath(
+      `/projects/${projectId}/scenes/${parsedInput.sceneId}`,
+    );
+    return { variants: newVariants };
+  });
+
+export const selectSceneImageAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      projectId: z.string().uuid(),
+      url: z.string(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    await updateSceneImage(supabase, parsedInput.sceneId, {
+      image_url: parsedInput.url,
+    });
+    revalidatePath(
+      `/projects/${parsedInput.projectId}/scenes/${parsedInput.sceneId}`,
+    );
+    return { url: parsedInput.url };
+  });
+
+async function updateSceneImage(
+  supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
+  sceneId: string,
+  // biome-ignore lint/suspicious/noExplicitAny: column types
+  patch: Record<string, any>,
+): Promise<void> {
+  const { error } = await supabase
+    .from('scenes')
+    // biome-ignore lint/suspicious/noExplicitAny: column types
+    .update(patch as any)
+    .eq('id', sceneId);
+  if (error) throw new Error(`scenes image update: ${error.message}`);
+}
 
 // ---------------------------------------------------------------------------
 // Generate dialogue — drafts spoken lines from action + cast + style.

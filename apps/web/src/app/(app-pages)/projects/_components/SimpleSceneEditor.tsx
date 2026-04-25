@@ -35,6 +35,7 @@ import {
 import { LibraryPanel } from './LibraryPanel';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { OmniPromptPanel } from './OmniPromptPanel';
+import { SceneImagePanel } from './SceneImagePanel';
 import { ShotPlanPicker } from './ShotPlanPicker';
 
 interface SimpleSceneEditorProps {
@@ -467,6 +468,15 @@ Paul lève les yeux de son livre."
             {style.tagline}
           </span>
         )}
+      </div>
+
+      {/* Phase 1 — keyframe image */}
+      <div className="mt-4">
+        <SceneImagePanel
+          sceneId={view.scene.id}
+          projectId={view.projectId}
+          initialImage={view.image}
+        />
       </div>
 
       {/* Live Omni-compatible prompt */}

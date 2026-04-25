@@ -410,6 +410,10 @@ export type Database = {
           dialogue: string
           episode_id: string
           id: string
+          image_error: string | null
+          image_status: Database["public"]["Enums"]["scene_image_status"]
+          image_url: string | null
+          image_variants: Json
           location_id: string | null
           order_index: number
           owner_id: string | null
@@ -424,6 +428,10 @@ export type Database = {
           dialogue?: string
           episode_id: string
           id?: string
+          image_error?: string | null
+          image_status?: Database["public"]["Enums"]["scene_image_status"]
+          image_url?: string | null
+          image_variants?: Json
           location_id?: string | null
           order_index?: number
           owner_id?: string | null
@@ -438,6 +446,10 @@ export type Database = {
           dialogue?: string
           episode_id?: string
           id?: string
+          image_error?: string | null
+          image_status?: Database["public"]["Enums"]["scene_image_status"]
+          image_url?: string | null
+          image_variants?: Json
           location_id?: string | null
           order_index?: number
           owner_id?: string | null
@@ -686,6 +698,7 @@ export type Database = {
       [_ in never]: never
     }
     Enums: {
+      scene_image_status: "idle" | "generating" | "ready" | "error"
       shot_status: "draft" | "generating" | "ready" | "error"
       shot_video_status: "idle" | "queued" | "processing" | "ready" | "error"
     }
@@ -1363,6 +1376,7 @@ export const Constants = {
   },
   public: {
     Enums: {
+      scene_image_status: ["idle", "generating", "ready", "error"],
       shot_status: ["draft", "generating", "ready", "error"],
       shot_video_status: ["idle", "queued", "processing", "ready", "error"],
     },
