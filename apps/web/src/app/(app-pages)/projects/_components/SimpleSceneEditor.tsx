@@ -494,6 +494,7 @@ Paul lève les yeux de son livre."
           projectId={view.projectId}
           hasKeyframe={Boolean(view.image.selectedUrl)}
           initialVideo={view.video}
+          dialogue={dialogue}
         />
       </div>
 
