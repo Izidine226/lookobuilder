@@ -127,10 +127,15 @@ export function compileSceneToOmni(
     for (const c of sorted) {
       const tag = characterToElementTag.get(c.id);
       if (!tag) continue;
-      // Word-boundary, case-insensitive, but preserve newlines / punctuation.
-      // We escape regex specials in the name first.
+      // Unicode-aware word boundary. The classic `\b` only treats ASCII
+      // letters as word characters, so French names with accents (Éliott,
+      // Hervé, Aïcha, Renée…) fail to match. We use lookarounds against the
+      // full Unicode letter / number / underscore class with the `u` flag.
       const safe = c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(`\\b${safe}\\b`, 'gi'), tag);
+      out = out.replace(
+        new RegExp(`(?<![\\p{L}\\p{N}_])${safe}(?![\\p{L}\\p{N}_])`, 'giu'),
+        tag,
+      );
     }
     return out;
   };
