@@ -36,6 +36,7 @@ import { LibraryPanel } from './LibraryPanel';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { OmniPromptPanel } from './OmniPromptPanel';
 import { SceneImagePanel } from './SceneImagePanel';
+import { SceneVideoPanel } from './SceneVideoPanel';
 import { ShotPlanPicker } from './ShotPlanPicker';
 
 interface SimpleSceneEditorProps {
@@ -476,6 +477,16 @@ Paul lève les yeux de son livre."
           sceneId={view.scene.id}
           projectId={view.projectId}
           initialImage={view.image}
+        />
+      </div>
+
+      {/* Phase 2 — animated video from the validated keyframe */}
+      <div className="mt-4">
+        <SceneVideoPanel
+          sceneId={view.scene.id}
+          projectId={view.projectId}
+          hasKeyframe={Boolean(view.image.selectedUrl)}
+          initialVideo={view.video}
         />
       </div>
 

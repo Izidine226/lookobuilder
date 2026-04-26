@@ -421,6 +421,11 @@ export type Database = {
           series_id: string
           title: string
           updated_at: string
+          video_error: string | null
+          video_job_id: string | null
+          video_provider: string | null
+          video_status: Database["public"]["Enums"]["shot_video_status"]
+          video_url: string | null
         }
         Insert: {
           action?: string
@@ -439,6 +444,11 @@ export type Database = {
           series_id: string
           title?: string
           updated_at?: string
+          video_error?: string | null
+          video_job_id?: string | null
+          video_provider?: string | null
+          video_status?: Database["public"]["Enums"]["shot_video_status"]
+          video_url?: string | null
         }
         Update: {
           action?: string
@@ -457,6 +467,11 @@ export type Database = {
           series_id?: string
           title?: string
           updated_at?: string
+          video_error?: string | null
+          video_job_id?: string | null
+          video_provider?: string | null
+          video_status?: Database["public"]["Enums"]["shot_video_status"]
+          video_url?: string | null
         }
         Relationships: [
           {

@@ -15,6 +15,10 @@ import { createSupabaseClient } from '@/supabase-clients/server';
 import { GoogleGenAI, Type } from '@google/genai';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
+import {
+  getVideoProvider,
+  type VideoProviderId,
+} from '@/app/(app-pages)/storyboards/_domain/ai-registry';
 import { compileSceneToOmni } from '@/app/(app-pages)/projects/_domain/omni-compiler';
 import { NanoBananaSceneImageGenerator } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator';
 import type {
@@ -41,6 +45,21 @@ export interface SceneEditViewLocation {
   name: string;
   description: string;
   imageUrl: string | null;
+}
+
+export type SceneVideoStatus =
+  | 'idle'
+  | 'queued'
+  | 'processing'
+  | 'ready'
+  | 'error';
+
+export interface SceneEditViewVideoState {
+  status: SceneVideoStatus;
+  url: string | null;
+  provider: string | null;
+  jobId: string | null;
+  error: string | null;
 }
 
 export type SceneImageStatus = 'idle' | 'generating' | 'ready' | 'error';
@@ -73,6 +92,8 @@ export interface SceneEditView {
   locations: SceneEditViewLocation[];
   /** Keyframe state — drives the Image-clé panel. */
   image: SceneEditViewImageState;
+  /** Video state — drives the Vidéo panel (Phase 2 / Kling). */
+  video: SceneEditViewVideoState;
 }
 
 export async function getSceneEditView(
@@ -81,10 +102,11 @@ export async function getSceneEditView(
   const supabase = await createSupabaseClient();
   const { data, error } = await supabase
     .from('scenes')
-    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image cols
+    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image/video cols
     .select(
       `id, title, action, dialogue, series_id, episode_id,
        image_url, image_status, image_variants, image_error,
+       video_url, video_status, video_provider, video_job_id, video_error,
        series:series(style),
        episode:episodes(title)` as any,
     )
@@ -160,6 +182,13 @@ export async function getSceneEditView(
       selectedUrl: row.image_url ?? null,
       variants,
       error: row.image_error ?? null,
+    },
+    video: {
+      status: (row.video_status ?? 'idle') as SceneVideoStatus,
+      url: row.video_url ?? null,
+      provider: row.video_provider ?? null,
+      jobId: row.video_job_id ?? null,
+      error: row.video_error ?? null,
     },
   };
 }
@@ -489,6 +518,170 @@ async function updateSceneImage(
     .update(patch as any)
     .eq('id', sceneId);
   if (error) throw new Error(`scenes image update: ${error.message}`);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — Animate the validated scene keyframe via Kling (image-to-video).
+// ---------------------------------------------------------------------------
+
+export const animateSceneAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      durationSeconds: z.number().int().min(3).max(15).optional(),
+      aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
+      provider: z.string().optional(), // route via the AI registry
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+
+    // 1. Load the scene + the validated keyframe URL. The user MUST have
+    //    selected a variant first (via Phase 1). If not, surface a clear
+    //    error before we burn a Kling credit.
+    const { data: row, error } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols
+      .select('id, action, image_url, series_id' as any)
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!row) throw new Error('Scène introuvable.');
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const scene = row as any;
+    if (!scene.image_url) {
+      throw new Error(
+        'Aucune image-clé sélectionnée. Génère et sélectionne une variante en Phase 1 avant d\'animer.',
+      );
+    }
+
+    // 2. Build the motion prompt from the action text. Default fallback if
+    //    action is empty so Kling has at least something to work with.
+    const motionPrompt =
+      (scene.action ?? '').trim() ||
+      'Subtle camera push-in, natural ambient motion, preserving the framing.';
+
+    // 3. Mark scene as queued before the call.
+    await updateSceneVideo(supabase, parsedInput.sceneId, {
+      video_status: 'queued',
+      video_provider: parsedInput.provider ?? null,
+      video_error: null,
+    });
+
+    // 4. Dispatch through the AI registry (default: Kling).
+    let result;
+    try {
+      const provider = getVideoProvider(
+        parsedInput.provider as VideoProviderId | undefined,
+      );
+      result = await provider.animate({
+        imageUrl: scene.image_url,
+        motionPrompt,
+        durationSeconds: parsedInput.durationSeconds ?? 5,
+        aspectRatio: parsedInput.aspectRatio ?? '9:16',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+      await updateSceneVideo(supabase, parsedInput.sceneId, {
+        video_status: 'error',
+        video_error: msg,
+      });
+      throw new Error(msg);
+    }
+
+    // 5. Persist whatever state the provider returned. Most async providers
+    //    return queued+jobId here; the UI then polls.
+    await updateSceneVideo(supabase, parsedInput.sceneId, {
+      video_status: result.status,
+      video_provider: result.provider,
+      video_job_id: result.jobId ?? null,
+      video_url: result.videoUrl ?? null,
+      video_error: result.error ?? null,
+    });
+
+    revalidatePath(
+      `/projects/${scene.series_id}/scenes/${parsedInput.sceneId}`,
+    );
+    return result;
+  });
+
+export const pollSceneVideoAction = authActionClient
+  .schema(z.object({ sceneId: z.string().uuid() }))
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    const { data, error } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: video cols
+      .select(
+        'video_provider, video_job_id, video_status, video_url, series_id' as any,
+      )
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const r = data as any;
+    if (!r) throw new Error('Scène introuvable.');
+
+    // Already settled — no provider call needed.
+    if (
+      r.video_status === 'ready' ||
+      r.video_status === 'error' ||
+      r.video_status === 'idle'
+    ) {
+      return {
+        provider: r.video_provider ?? 'unknown',
+        status: r.video_status as SceneVideoStatus,
+        videoUrl: r.video_url ?? undefined,
+        jobId: r.video_job_id ?? undefined,
+      };
+    }
+
+    const provider = getVideoProvider(
+      r.video_provider as VideoProviderId | undefined,
+    );
+    if (!provider.getStatus) {
+      return {
+        provider: provider.id,
+        status: r.video_status as SceneVideoStatus,
+        videoUrl: r.video_url ?? undefined,
+        jobId: r.video_job_id ?? undefined,
+      };
+    }
+
+    let result;
+    try {
+      if (!r.video_job_id) throw new Error('Aucun job_id à interroger.');
+      result = await provider.getStatus(r.video_job_id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Polling échoué';
+      await updateSceneVideo(supabase, parsedInput.sceneId, {
+        video_status: 'error',
+        video_error: msg,
+      });
+      throw new Error(msg);
+    }
+
+    await updateSceneVideo(supabase, parsedInput.sceneId, {
+      video_status: result.status,
+      video_url: result.videoUrl ?? null,
+      video_error: result.error ?? null,
+    });
+
+    return result;
+  });
+
+async function updateSceneVideo(
+  supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
+  sceneId: string,
+  // biome-ignore lint/suspicious/noExplicitAny: column types
+  patch: Record<string, any>,
+): Promise<void> {
+  const { error } = await supabase
+    .from('scenes')
+    // biome-ignore lint/suspicious/noExplicitAny: column types
+    .update(patch as any)
+    .eq('id', sceneId);
+  if (error) throw new Error(`scenes video update: ${error.message}`);
 }
 
 // ---------------------------------------------------------------------------
