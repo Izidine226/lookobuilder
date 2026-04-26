@@ -29,6 +29,7 @@ import {
 import Image from 'next/image';
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { resizeImageToDataUrl } from './lib/resize-image';
 
 const MAX_BYTES = 7 * 1024 * 1024;
 
@@ -107,7 +108,10 @@ export function AssetReferenceModal({
       toast.error('Image > 7 Mo');
       return;
     }
-    setPickedImage(await fileToDataUrl(file));
+    // Resize client-side: 1024px on the longest side, JPEG q=0.85.
+    // Keeps the data URL well below the server-action body limit and
+    // is plenty for character / location identity matching.
+    setPickedImage(await resizeImageToDataUrl(file));
   };
 
   const generate = async () => {
@@ -391,11 +395,3 @@ function CountPicker({
   );
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}

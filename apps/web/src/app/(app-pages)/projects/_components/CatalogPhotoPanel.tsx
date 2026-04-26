@@ -12,6 +12,7 @@ import {
   updateLocationAction,
 } from '@/data/user/projects';
 import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import { resizeImageToDataUrl } from './lib/resize-image';
 import Image from 'next/image';
 import { useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
@@ -207,7 +208,7 @@ function EntryEditor({
       toast.error('Image > 7 Mo');
       return;
     }
-    setImageUrl(await fileToDataUrl(file));
+    setImageUrl(await resizeImageToDataUrl(file));
   };
 
   const save = () => {
@@ -306,11 +307,3 @@ function EntryEditor({
   );
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
