@@ -12,6 +12,7 @@ import {
 import { cn } from '@/lib/utils';
 import {
   AlertCircle,
+  Captions,
   Film,
   Mic,
   Play,
@@ -27,6 +28,8 @@ import {
   findSplitPoint,
   SYLLABLE_BUDGET,
 } from '../_domain/dialogue-split';
+import { buildDialogueTimeline } from '../_domain/dialogue-timeline';
+import { renderSrt, renderVtt } from '../_domain/timeline-to-subtitles';
 
 interface SceneVideoPanelProps {
   sceneId: string;
@@ -429,13 +432,19 @@ export function SceneVideoPanel({
         )}
 
         {video.url && video.status === 'ready' ? (
-          <video
-            key={video.url}
-            src={video.url}
-            controls
-            playsInline
-            className="w-full rounded-md"
-          />
+          <>
+            <video
+              key={video.url}
+              src={video.url}
+              controls
+              playsInline
+              className="w-full rounded-md"
+            />
+            <SubtitleExporter
+              dialogue={dialogue ?? ''}
+              videoDurationSeconds={video.durationSeconds ?? duration}
+            />
+          </>
         ) : isPolling ? (
           <div className="flex items-center gap-2 rounded-md border bg-background/60 px-3 py-2 text-xs text-muted-foreground">
             <Spinner className="size-3.5" />
@@ -523,5 +532,72 @@ function StatusBadge({ status }: { status: SceneEditViewVideoState['status'] }) 
     >
       {label}
     </span>
+  );
+}
+
+/**
+ * Subtitle download row. Rebuilds the same DialogueTimeline that fed the
+ * Kling prompt and renders it as SRT (universal) or VTT (web/HTML5).
+ *
+ * Generation is on-demand and entirely client-side: we serialize the
+ * timeline to a Blob and trigger a download. No server round-trip — the
+ * source of truth is already in the page state (dialogue + duration).
+ */
+function SubtitleExporter({
+  dialogue,
+  videoDurationSeconds,
+}: {
+  dialogue: string;
+  videoDurationSeconds: number;
+}) {
+  const timeline = useMemo(
+    () => buildDialogueTimeline(dialogue, videoDurationSeconds),
+    [dialogue, videoDurationSeconds],
+  );
+  if (!timeline || timeline.turns.length === 0) return null;
+
+  const download = (kind: 'srt' | 'vtt') => {
+    const text = kind === 'srt' ? renderSrt(timeline) : renderVtt(timeline);
+    const blob = new Blob([text], {
+      type: kind === 'srt' ? 'application/x-subrip' : 'text/vtt',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const fname = `scene-subtitles.${kind}`;
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(`${fname} téléchargé`);
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/10 px-3 py-2 text-[11px]">
+      <Captions className="size-3.5 text-primary" />
+      <span className="text-muted-foreground">
+        Sous-titres ({timeline.turns.length} cue{timeline.turns.length > 1 ? 's' : ''})
+        {' '}— alignés sur la timeline du dialogue.
+      </span>
+      <div className="ml-auto flex gap-1.5">
+        <button
+          type="button"
+          onClick={() => download('srt')}
+          className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-background/70"
+          title="SubRip — universel (CapCut, Premiere, FFmpeg, TikTok…)"
+        >
+          .srt
+        </button>
+        <button
+          type="button"
+          onClick={() => download('vtt')}
+          className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-background/70"
+          title="WebVTT — web/HTML5 native"
+        >
+          .vtt
+        </button>
+      </div>
+    </div>
   );
 }

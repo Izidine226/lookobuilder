@@ -60,6 +60,9 @@ export interface SceneEditViewVideoState {
   provider: string | null;
   jobId: string | null;
   error: string | null;
+  /** Duration in seconds the user picked at submit time. Drives the
+   *  subtitle (SRT/VTT) timeline so the cues align with the audio. */
+  durationSeconds: number | null;
 }
 
 export type SceneImageStatus = 'idle' | 'generating' | 'ready' | 'error';
@@ -106,7 +109,7 @@ export async function getSceneEditView(
     .select(
       `id, title, action, dialogue, series_id, episode_id,
        image_url, image_status, image_variants, image_error,
-       video_url, video_status, video_provider, video_job_id, video_error,
+       video_url, video_status, video_provider, video_job_id, video_error, video_duration_seconds,
        series:series(style),
        episode:episodes(title)` as any,
     )
@@ -189,6 +192,10 @@ export async function getSceneEditView(
       provider: row.video_provider ?? null,
       jobId: row.video_job_id ?? null,
       error: row.video_error ?? null,
+      durationSeconds:
+        typeof row.video_duration_seconds === 'number'
+          ? row.video_duration_seconds
+          : null,
     },
   };
 }
@@ -721,11 +728,14 @@ export const animateSceneAction = authActionClient
       durationSeconds: parsedInput.durationSeconds ?? 5,
     });
 
-    // 3. Mark scene as queued before the call.
+    // 3. Mark scene as queued before the call. We persist the picked
+    //    duration so the SRT/VTT subtitle generator can rebuild the
+    //    exact same timeline that was fed into the Kling prompt.
     await updateSceneVideo(supabase, parsedInput.sceneId, {
       video_status: 'queued',
       video_provider: parsedInput.provider ?? null,
       video_error: null,
+      video_duration_seconds: parsedInput.durationSeconds ?? 5,
     });
 
     // 4. Dispatch through the AI registry (default: Kling).

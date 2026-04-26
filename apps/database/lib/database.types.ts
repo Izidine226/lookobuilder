@@ -424,6 +424,7 @@ export type Database = {
           series_id: string
           title: string
           updated_at: string
+          video_duration_seconds: number | null
           video_error: string | null
           video_job_id: string | null
           video_provider: string | null
@@ -451,6 +452,7 @@ export type Database = {
           series_id: string
           title?: string
           updated_at?: string
+          video_duration_seconds?: number | null
           video_error?: string | null
           video_job_id?: string | null
           video_provider?: string | null
@@ -478,6 +480,7 @@ export type Database = {
           series_id?: string
           title?: string
           updated_at?: string
+          video_duration_seconds?: number | null
           video_error?: string | null
           video_job_id?: string | null
           video_provider?: string | null
