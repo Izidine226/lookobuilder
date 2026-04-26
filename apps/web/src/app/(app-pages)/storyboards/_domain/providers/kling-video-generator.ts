@@ -61,16 +61,19 @@ export class KlingVideoGenerator implements VideoGenerator {
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
-        // Omni route. Better visual consistency with the reference image
-        // and best-in-class instruction following — including spoken
-        // dialogue when the prompt contains quoted utterances.
-        model_name: 'kling-v3-omni',
+        // The public REST API only accepts the canonical version names —
+        // 'kling-v3-omni' / 'kling-video-o1' are CLI-skill internal aliases
+        // and get rejected with code 1201. Valid values for image2video are:
+        //   kling-v1 / -v1-5 / -v1-6 / -v2-master / -v2-1 / -v2-1-master
+        //   / -v3
+        // Latest stable that supports native audio: kling-v3.
+        model_name: process.env.KLING_MODEL ?? 'kling-v3',
         image: imagePayload,
         prompt: input.motionPrompt,
         duration: String(input.durationSeconds ?? 5),
         aspect_ratio: input.aspectRatio ?? '9:16',
-        // Native audio: with quoted dialogue lines in the prompt, kling-v3-omni
-        // generates lip-synced French speech + ambient soundscape.
+        // Native audio: with quoted dialogue lines in the prompt, kling-v3
+        // generates lip-synced speech + ambient soundscape.
         sound: 'on',
       }),
     });
