@@ -429,6 +429,20 @@ export const generateSceneImagesAction = authActionClient
       });
     }
 
+    // Lightweight payload audit so we can spot oversize / malformed inputs
+    // when the SDK throws "fetch failed".
+    console.log('[SceneImage] generating', {
+      sceneId: parsedInput.sceneId,
+      count: parsedInput.count,
+      promptChars: omni.prompt.length,
+      refs: usedRefs.map((r) => ({
+        kind: r.kind,
+        label: r.label,
+        urlPrefix: r.imageUrl.slice(0, 30),
+        urlLength: r.imageUrl.length,
+      })),
+    });
+
     // 5. Mark scene as generating BEFORE the call so the UI can poll/show.
     await updateSceneImage(supabase, parsedInput.sceneId, {
       image_status: 'generating',
@@ -520,6 +534,57 @@ async function updateSceneImage(
   if (error) throw new Error(`scenes image update: ${error.message}`);
 }
 
+/**
+ * Build the prompt fed to Kling so that v3 + sound:on actually speaks the
+ * scene's dialogue (and not just emits ambient noise).
+ *
+ * Format learned by trial: Kling responds best when each line is quoted
+ * and prefixed by the speaker, with a final cue making the audio brief
+ * explicit ("speaks the dialogue in French, lip-synced…").
+ */
+function buildKlingPrompt({
+  action,
+  dialogue,
+}: {
+  action: string;
+  dialogue: string;
+}): string {
+  // Normalize dialogue lines: "Marie — Tu es là ?" → '"Marie": "Tu es là ?"'
+  // Tolerate em-dash (—), en-dash (–), or regular dash with surrounding spaces.
+  const lines = dialogue
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const m = line.match(/^([^—–\-]+?)\s*[—–\-]\s*(.+)$/);
+      if (m) {
+        const name = m[1].trim();
+        const utterance = m[2].trim().replace(/^["«]|["»]$/g, '');
+        return `${name} says: "${utterance}"`;
+      }
+      // No speaker prefix — keep the raw line, treat as voice-over.
+      return `Voice-over: "${line.replace(/^["«]|["»]$/g, '')}"`;
+    });
+
+  const parts: string[] = [];
+  if (action) {
+    parts.push(action);
+  } else {
+    parts.push('Subtle camera push-in, natural ambient motion.');
+  }
+  if (lines.length > 0) {
+    parts.push('');
+    parts.push('Spoken dialogue, in French, lip-synced to the speakers:');
+    parts.push(...lines);
+    parts.push(
+      'Audio: clear French dialogue + minimal ambient sound. Each line spoken in order.',
+    );
+  } else {
+    parts.push('Audio: ambient soundscape matching the scene mood.');
+  }
+  return parts.join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // Phase 2 — Animate the validated scene keyframe via Kling (image-to-video).
 // ---------------------------------------------------------------------------
@@ -542,7 +607,7 @@ export const animateSceneAction = authActionClient
     const { data: row, error } = await supabase
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: cols
-      .select('id, action, image_url, series_id' as any)
+      .select('id, action, dialogue, image_url, series_id' as any)
       .eq('id', parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
@@ -555,11 +620,16 @@ export const animateSceneAction = authActionClient
       );
     }
 
-    // 2. Build the motion prompt from the action text. Default fallback if
-    //    action is empty so Kling has at least something to work with.
-    const motionPrompt =
-      (scene.action ?? '').trim() ||
-      'Subtle camera push-in, natural ambient motion, preserving the framing.';
+    // 2. Build the motion prompt. Kling-v3 with sound:on can produce
+    //    spoken dialogue when the prompt explicitly quotes the lines and
+    //    asks for lip-synced French speech. We layer:
+    //      - visual: stripped action (shot tags inline)
+    //      - audio:  the dialogue lines, one quoted utterance per speaker
+    //      - meta:   explicit "lip-synced French" cue + ambient sound
+    const motionPrompt = buildKlingPrompt({
+      action: (scene.action ?? '').trim(),
+      dialogue: (scene.dialogue ?? '').trim(),
+    });
 
     // 3. Mark scene as queued before the call.
     await updateSceneVideo(supabase, parsedInput.sceneId, {
