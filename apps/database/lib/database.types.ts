@@ -406,6 +406,9 @@ export type Database = {
       scenes: {
         Row: {
           action: string
+          audio_error: string | null
+          audio_status: Database["public"]["Enums"]["scene_audio_status"]
+          audio_url: string | null
           created_at: string
           dialogue: string
           episode_id: string
@@ -426,9 +429,13 @@ export type Database = {
           video_provider: string | null
           video_status: Database["public"]["Enums"]["shot_video_status"]
           video_url: string | null
+          voice_id: string | null
         }
         Insert: {
           action?: string
+          audio_error?: string | null
+          audio_status?: Database["public"]["Enums"]["scene_audio_status"]
+          audio_url?: string | null
           created_at?: string
           dialogue?: string
           episode_id: string
@@ -449,9 +456,13 @@ export type Database = {
           video_provider?: string | null
           video_status?: Database["public"]["Enums"]["shot_video_status"]
           video_url?: string | null
+          voice_id?: string | null
         }
         Update: {
           action?: string
+          audio_error?: string | null
+          audio_status?: Database["public"]["Enums"]["scene_audio_status"]
+          audio_url?: string | null
           created_at?: string
           dialogue?: string
           episode_id?: string
@@ -472,6 +483,7 @@ export type Database = {
           video_provider?: string | null
           video_status?: Database["public"]["Enums"]["shot_video_status"]
           video_url?: string | null
+          voice_id?: string | null
         }
         Relationships: [
           {
@@ -713,6 +725,7 @@ export type Database = {
       [_ in never]: never
     }
     Enums: {
+      scene_audio_status: "idle" | "generating" | "ready" | "error"
       scene_image_status: "idle" | "generating" | "ready" | "error"
       shot_status: "draft" | "generating" | "ready" | "error"
       shot_video_status: "idle" | "queued" | "processing" | "ready" | "error"
@@ -1391,6 +1404,7 @@ export const Constants = {
   },
   public: {
     Enums: {
+      scene_audio_status: ["idle", "generating", "ready", "error"],
       scene_image_status: ["idle", "generating", "ready", "error"],
       shot_status: ["draft", "generating", "ready", "error"],
       shot_video_status: ["idle", "queued", "processing", "ready", "error"],

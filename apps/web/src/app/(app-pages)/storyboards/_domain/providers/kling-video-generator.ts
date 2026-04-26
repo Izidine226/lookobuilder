@@ -61,11 +61,16 @@ export class KlingVideoGenerator implements VideoGenerator {
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
-        model_name: 'kling-v1',
+        // kling-v3 supports native audio (ambient + scene-appropriate
+        // soundscape) when sound: 'on'. The older kling-v1 had no audio.
+        model_name: 'kling-v3',
         image: imagePayload,
         prompt: input.motionPrompt,
         duration: String(input.durationSeconds ?? 5),
         aspect_ratio: input.aspectRatio ?? '9:16',
+        // Native sound. Kling generates ambient + SFX, NOT scripted dialogue.
+        // For voice-over of scene.dialogue, layer a TTS provider on top.
+        sound: 'on',
       }),
     });
 
