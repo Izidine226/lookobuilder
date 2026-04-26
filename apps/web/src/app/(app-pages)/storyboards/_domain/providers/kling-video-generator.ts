@@ -48,6 +48,11 @@ export class KlingVideoGenerator implements VideoGenerator {
 
     const token = await this.signJwt();
 
+    // Kling accepts either a public HTTP(S) URL OR pure base64 (no data-URL
+    // prefix). Phase 1 stores images as `data:image/png;base64,XXX` so we
+    // strip the prefix before submitting; remote URLs pass through.
+    const imagePayload = stripDataUrlPrefix(input.imageUrl);
+
     // 1. Create task
     const createRes = await fetch(`${KLING_BASE_URL}/v1/videos/image2video`, {
       method: 'POST',
@@ -57,7 +62,7 @@ export class KlingVideoGenerator implements VideoGenerator {
       },
       body: JSON.stringify({
         model_name: 'kling-v1',
-        image: input.imageUrl,
+        image: imagePayload,
         prompt: input.motionPrompt,
         duration: String(input.durationSeconds ?? 5),
         aspect_ratio: input.aspectRatio ?? '9:16',
@@ -167,6 +172,18 @@ function mapKlingStatus(
   if (apiStatus === 'failed') return 'error';
   if (apiStatus === 'submitted' || apiStatus === 'queued') return 'queued';
   return 'processing';
+}
+
+/**
+ * Kling expects either a public URL or PURE base64 — never a data URL.
+ * `data:image/png;base64,XXX` -> `XXX`, anything else passes through.
+ */
+function stripDataUrlPrefix(url: string): string {
+  if (url.startsWith('data:')) {
+    const idx = url.indexOf(';base64,');
+    if (idx !== -1) return url.slice(idx + ';base64,'.length);
+  }
+  return url;
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
