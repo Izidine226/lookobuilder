@@ -45,10 +45,32 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       if (inline) parts.push({ inlineData: inline });
     }
 
-    const response = await ai.models.generateContent({
-      model: MODEL,
-      contents: [{ role: 'user', parts }],
-    });
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: MODEL,
+        contents: [{ role: 'user', parts }],
+      });
+    } catch (err) {
+      // Surface the actual cause — "fetch failed" alone is useless to debug.
+      // biome-ignore lint/suspicious/noExplicitAny: SDK error is loosely typed
+      const e = err as any;
+      const cause = e?.cause?.message ?? e?.cause?.code ?? e?.cause;
+      const status = e?.status ?? e?.response?.status;
+      const msg = e?.message ?? 'erreur inconnue';
+      console.error('[NanoBanana] generateContent failed', {
+        model: MODEL,
+        message: msg,
+        status,
+        cause,
+        partsSummary: parts.map((p) =>
+          'text' in p ? `text(${p.text.length}c)` : `image(${p.inlineData.mimeType})`,
+        ),
+      });
+      throw new Error(
+        `Nano Banana (${MODEL}) — ${msg}${cause ? ` [${typeof cause === 'string' ? cause : JSON.stringify(cause)}]` : ''}${status ? ` [HTTP ${status}]` : ''}`,
+      );
+    }
 
     // Walk the candidates → parts → first inline_data we find = the image.
     const candidate = response.candidates?.[0];
@@ -86,6 +108,11 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
  * Wrap the Omni-compiled prompt with explicit framing rules and a per-reference
  * legend. The order of the legend MUST match the order images are pushed into
  * the parts array — Gemini correlates by sequence.
+ *
+ * Critical: the keyframe is a SILENT still. Dialogue lines from the Omni
+ * prompt are stripped before submission; otherwise Nano Banana renders them
+ * as comic-style speech bubbles burned into the image. The dialogue is
+ * meant for the audio/video phase (Kling), not for the static frame.
  */
 function buildPrompt(
   omniPrompt: string,
@@ -100,21 +127,49 @@ function buildPrompt(
     })
     .join('\n');
 
+  const visualOnlyPrompt = stripNonVisualSections(omniPrompt);
+
   return [
-    'Tu génères UNE image fixe (keyframe) pour une mini-série TikTok verticale.',
-    `Format obligatoire : ${aspectRatio}.`,
+    '⚠️ STRICT : génère UNE image silencieuse, sans aucun texte visible.',
+    'AUCUNE bulle de dialogue, AUCUN sous-titre, AUCUNE légende, AUCUN watermark, AUCUN logo.',
+    'Si tu vois du texte cité dans la description ci-dessous, c\'est ce que les personnages DIRONT plus tard en vidéo — ne l\'écris PAS dans l\'image.',
+    '',
+    `Format obligatoire : ${aspectRatio} (vertical TikTok).`,
     'Cohérence visuelle : les personnages et lieux doivent ressembler EXACTEMENT à leurs photos de référence ci-dessous.',
     '',
     references.length > 0 ? 'Légende des images de référence (ordre = numéro) :' : '',
     refLegend,
     '',
-    'Scène à représenter :',
-    omniPrompt,
+    'Scène à représenter (visuel uniquement) :',
+    visualOnlyPrompt,
     '',
-    'Retourne UNIQUEMENT l\'image. Pas de texte.',
+    'Rappel final : aucun texte visible nulle part dans l\'image. Que des éléments visuels.',
   ]
     .filter((s) => s !== '')
     .join('\n');
+}
+
+/**
+ * Drop the sections of the Omni prompt that aren't visual (## Dialogue and
+ * ## References). The keyframe model should never see quoted speech — that's
+ * what triggers comic-bubble rendering. The reference legend is already
+ * expressed via image inputs + the bespoke refLegend above.
+ */
+function stripNonVisualSections(prompt: string): string {
+  const lines = prompt.split('\n');
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^##\s+(Dialogue|References)\b/i.test(line)) {
+      skipping = true;
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      skipping = false;
+    }
+    if (!skipping) out.push(line);
+  }
+  return out.join('\n').trim();
 }
 
 /**
