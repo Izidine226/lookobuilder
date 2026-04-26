@@ -634,29 +634,18 @@ async function updateSceneImage(
  * and prefixed by the speaker, with a final cue making the audio brief
  * explicit ("speaks the dialogue in French, lip-synced…").
  */
-function buildKlingPrompt({
+async function buildKlingPrompt({
   action,
   dialogue,
+  durationSeconds,
 }: {
   action: string;
   dialogue: string;
-}): string {
-  // Normalize dialogue lines: "Marie — Tu es là ?" → '"Marie": "Tu es là ?"'
-  // Tolerate em-dash (—), en-dash (–), or regular dash with surrounding spaces.
-  const lines = dialogue
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const m = line.match(/^([^—–\-]+?)\s*[—–\-]\s*(.+)$/);
-      if (m) {
-        const name = m[1].trim();
-        const utterance = m[2].trim().replace(/^["«]|["»]$/g, '');
-        return `${name} says: "${utterance}"`;
-      }
-      // No speaker prefix — keep the raw line, treat as voice-over.
-      return `Voice-over: "${line.replace(/^["«]|["»]$/g, '')}"`;
-    });
+  durationSeconds: number;
+}): Promise<string> {
+  const { buildDialogueTimeline, renderTimelinePrompt } = await import(
+    '@/app/(app-pages)/projects/_domain/dialogue-timeline'
+  );
 
   const parts: string[] = [];
   if (action) {
@@ -664,13 +653,21 @@ function buildKlingPrompt({
   } else {
     parts.push('Subtle camera push-in, natural ambient motion.');
   }
-  if (lines.length > 0) {
+
+  if (dialogue.trim().length > 0) {
+    const timeline = buildDialogueTimeline(dialogue, durationSeconds);
     parts.push('');
-    parts.push('Spoken dialogue, in French, lip-synced to the speakers:');
-    parts.push(...lines);
-    parts.push(
-      'Audio: clear French dialogue + minimal ambient sound. Each line spoken in order.',
-    );
+    if (timeline) {
+      // Strict per-turn timeline so Kling doesn't synthesize multiple
+      // voices at once. Every line gets its own non-overlapping window.
+      parts.push(renderTimelinePrompt(timeline));
+      parts.push('');
+      parts.push(
+        'Audio direction: clear French dialogue, lip-synced to the speaker active in the current window. Strict turn-taking, never two voices at the same time. Minimal ambient between turns.',
+      );
+    } else {
+      parts.push('Audio: ambient soundscape matching the scene mood.');
+    }
   } else {
     parts.push('Audio: ambient soundscape matching the scene mood.');
   }
@@ -718,9 +715,10 @@ export const animateSceneAction = authActionClient
     //      - visual: stripped action (shot tags inline)
     //      - audio:  the dialogue lines, one quoted utterance per speaker
     //      - meta:   explicit "lip-synced French" cue + ambient sound
-    const motionPrompt = buildKlingPrompt({
+    const motionPrompt = await buildKlingPrompt({
       action: (scene.action ?? '').trim(),
       dialogue: (scene.dialogue ?? '').trim(),
+      durationSeconds: parsedInput.durationSeconds ?? 5,
     });
 
     // 3. Mark scene as queued before the call.
