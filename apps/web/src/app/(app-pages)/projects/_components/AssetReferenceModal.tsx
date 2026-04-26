@@ -31,7 +31,10 @@ import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { resizeImageToDataUrl } from './lib/resize-image';
 
-const MAX_BYTES = 7 * 1024 * 1024;
+// Upper bound only to avoid feeding huge RAW files into Canvas.
+// The resizer (1024 px JPEG q=0.85) takes care of bringing the data URL
+// well under the server-action body cap regardless of source size.
+const MAX_BYTES = 50 * 1024 * 1024;
 
 export interface AssetReferenceTarget {
   kind: 'character' | 'location';
@@ -105,7 +108,7 @@ export function AssetReferenceModal({
       return;
     }
     if (file.size > MAX_BYTES) {
-      toast.error('Image > 7 Mo');
+      toast.error('Image > 50 Mo — file too big to handle.');
       return;
     }
     // Resize client-side: 1024px on the longest side, JPEG q=0.85.
@@ -262,7 +265,7 @@ export function AssetReferenceModal({
                   className="flex h-24 w-full flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-muted-foreground/30 text-muted-foreground transition hover:border-primary/60 hover:text-primary"
                 >
                   <Upload className="size-5" />
-                  <span className="text-xs">Choisir un fichier (max 7 Mo)</span>
+                  <span className="text-xs">Choisir un fichier (auto-redimensionné)</span>
                 </button>
                 <input
                   ref={fileRef}

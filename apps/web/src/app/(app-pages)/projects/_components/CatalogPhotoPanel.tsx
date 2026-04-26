@@ -18,7 +18,8 @@ import { useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import type { ProjectCharacter, ProjectLocation } from '../_domain/types';
 
-export const MAX_IMAGE_BYTES = 7 * 1024 * 1024;
+// Upper bound only — the resizer downstream handles compression.
+export const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 
 type Entry = ProjectCharacter | ProjectLocation;
 
@@ -205,7 +206,7 @@ function EntryEditor({
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      toast.error('Image > 7 Mo');
+      toast.error('Image > 50 Mo — fichier trop gros.');
       return;
     }
     setImageUrl(await resizeImageToDataUrl(file));
