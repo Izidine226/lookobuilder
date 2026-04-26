@@ -429,6 +429,7 @@ Paul lève les yeux de son livre."
 
         {/* Library — sticky right column */}
         <LibraryPanel
+          projectId={view.projectId}
           characters={view.characters}
           locations={view.locations}
           activeField={activeField}
@@ -477,6 +478,12 @@ Paul lève les yeux de son livre."
           sceneId={view.scene.id}
           projectId={view.projectId}
           initialImage={view.image}
+          missingReferences={detectMissingReferences(
+            action,
+            dialogue,
+            view.characters,
+            view.locations,
+          )}
         />
       </div>
 
@@ -569,4 +576,31 @@ Paul lève les yeux de son livre."
       )}
     </div>
   );
+}
+
+/**
+ * Returns the names of catalog assets mentioned in the scene that don't have
+ * a reference photo yet. The Phase 1 generator (and any downstream Kling
+ * call) needs at least one ref per mentioned character to keep identity
+ * stable, so we surface this gap to the user before they pay for a render.
+ */
+function detectMissingReferences(
+  action: string,
+  dialogue: string,
+  characters: Array<{ name: string; imageUrl: string | null }>,
+  locations: Array<{ name: string; imageUrl: string | null }>,
+): Array<{ kind: 'character' | 'location'; name: string }> {
+  const haystack = `${action}\n${dialogue}`.toLowerCase();
+  const missing: Array<{ kind: 'character' | 'location'; name: string }> = [];
+  for (const c of characters) {
+    if (!c.imageUrl && haystack.includes(c.name.toLowerCase())) {
+      missing.push({ kind: 'character', name: c.name });
+    }
+  }
+  for (const l of locations) {
+    if (!l.imageUrl && haystack.includes(l.name.toLowerCase())) {
+      missing.push({ kind: 'location', name: l.name });
+    }
+  }
+  return missing;
 }

@@ -620,6 +620,88 @@ const catalogPatchSchema = z.object({
   imageUrl: z.string().nullable().optional(),
 });
 
+// ---------------------------------------------------------------------------
+// AI-generated reference photo (portrait / landscape) for a missing asset.
+// Reuses Nano Banana Pro; tighter prompt than a scene compose so we get a
+// neutral-background portrait or location plate suitable for re-use.
+// ---------------------------------------------------------------------------
+
+const generateAssetRefSchema = z.object({
+  kind: z.enum(['character', 'location']),
+  name: z.string().min(1).max(120),
+  description: z.string().default(''),
+  count: z.number().int().min(1).max(4).default(2),
+});
+
+export const generateAssetReferenceAction = authActionClient
+  .schema(generateAssetRefSchema)
+  .action(async ({ parsedInput }) => {
+    const { GoogleGenAI } = await import('@google/genai');
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    const ai = new GoogleGenAI({ apiKey });
+
+    const prompt =
+      parsedInput.kind === 'character'
+        ? buildCharacterPortraitPrompt(parsedInput.name, parsedInput.description)
+        : buildLocationPlatePrompt(parsedInput.name, parsedInput.description);
+
+    const variants = await Promise.all(
+      Array.from({ length: parsedInput.count }, () =>
+        ai.models
+          .generateContent({
+            model: 'gemini-3-pro-image-preview',
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          })
+          .then((response) => {
+            const candidate = response.candidates?.[0];
+            const parts = candidate?.content?.parts ?? [];
+            for (const part of parts) {
+              // biome-ignore lint/suspicious/noExplicitAny: SDK casing varies
+              const p = part as any;
+              const inline = p.inlineData ?? p.inline_data;
+              if (inline?.data) {
+                const mime: string =
+                  inline.mimeType ?? inline.mime_type ?? 'image/png';
+                return `data:${mime};base64,${inline.data}`;
+              }
+            }
+            throw new Error('Pas d\'image retournée.');
+          }),
+      ),
+    );
+
+    return { variants };
+  });
+
+function buildCharacterPortraitPrompt(name: string, description: string): string {
+  return [
+    `Portrait photographique d'un personnage nommé "${name}".`,
+    description ? `Description : ${description}` : '',
+    'Cadrage : poitrine + visage, 9:16 vertical.',
+    'Fond neutre uniforme (gris clair ou studio).',
+    'Éclairage doux et flatteur, type studio.',
+    'Photoréaliste, qualité haute définition.',
+    'Le personnage regarde légèrement la caméra, expression neutre.',
+    'AUCUN texte, AUCUN logo, AUCUN watermark sur l\'image.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildLocationPlatePrompt(name: string, description: string): string {
+  return [
+    `Photographie d'un lieu nommé "${name}".`,
+    description ? `Description : ${description}` : '',
+    'Cadrage : plan large 9:16 vertical.',
+    'Aucun personnage dans le cadre — uniquement le décor.',
+    'Photoréaliste, lumière naturelle, qualité haute définition.',
+    'AUCUN texte, AUCUN logo, AUCUN watermark.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 export const updateCharacterAction = authActionClient
   .schema(catalogPatchSchema)
   .action(async ({ parsedInput }) => {

@@ -24,6 +24,12 @@ interface SceneImagePanelProps {
   sceneId: string;
   projectId: string;
   initialImage: SceneEditViewImageState;
+  /**
+   * Catalog assets mentioned in the scene that lack a reference photo.
+   * When non-empty, the generation button is disabled and a yellow banner
+   * surfaces the gap so the user fixes it via the LibraryPanel modal first.
+   */
+  missingReferences?: Array<{ kind: 'character' | 'location'; name: string }>;
 }
 
 const COUNT_OPTIONS = [1, 2, 3, 4] as const;
@@ -40,12 +46,20 @@ export function SceneImagePanel({
   sceneId,
   projectId,
   initialImage,
+  missingReferences = [],
 }: SceneImagePanelProps) {
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
+  const blocked = missingReferences.length > 0;
 
   const generate = async () => {
+    if (blocked) {
+      toast.error(
+        `Photos de référence manquantes : ${missingReferences.map((m) => m.name).join(', ')}.`,
+      );
+      return;
+    }
     setIsGenerating(true);
     setImage((prev) => ({ ...prev, status: 'generating', error: null }));
     try {
@@ -108,7 +122,14 @@ export function SceneImagePanel({
               type="button"
               size="sm"
               onClick={generate}
-              disabled={isGenerating}
+              disabled={isGenerating || blocked}
+              title={
+                blocked
+                  ? `Ajoute d'abord les photos de référence manquantes : ${missingReferences
+                      .map((m) => m.name)
+                      .join(', ')}`
+                  : undefined
+              }
             >
               {isGenerating ? (
                 <Spinner className="mr-1 size-3.5" />
@@ -124,6 +145,32 @@ export function SceneImagePanel({
       </CardHeader>
 
       <CardContent className="space-y-3">
+        {blocked && (
+          <div className="rounded-md border border-yellow-500/40 bg-yellow-500/5 p-3 text-xs">
+            <p className="flex items-start gap-1.5 font-medium text-yellow-700 dark:text-yellow-400">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                Photos de référence manquantes — la cohérence visuelle ne sera
+                pas garantie.
+              </span>
+            </p>
+            <ul className="mt-1.5 space-y-0.5 pl-5">
+              {missingReferences.map((m) => (
+                <li key={`${m.kind}-${m.name}`} className="text-yellow-700/90 dark:text-yellow-400/90">
+                  <span className="font-mono">@{m.name}</span>{' '}
+                  <span className="text-[10px] uppercase opacity-70">
+                    {m.kind === 'character' ? 'perso' : 'lieu'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Clique sur la tuile correspondante dans la <strong>Bibliothèque</strong>{' '}
+              à droite pour ajouter une photo (upload ou générée par IA).
+            </p>
+          </div>
+        )}
+
         {image.status === 'error' && image.error && (
           <p className="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" />

@@ -9,9 +9,16 @@ import type {
 } from '@/data/user/scenes';
 import { Library, MapPin, Sparkles, User } from 'lucide-react';
 import Image from 'next/image';
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import {
+  AssetReferenceModal,
+  type AssetReferenceTarget,
+} from './AssetReferenceModal';
 import type { MentionOption } from './MentionTextarea';
 
 interface LibraryPanelProps {
+  projectId: string;
   characters: SceneEditViewCharacter[];
   locations: SceneEditViewLocation[];
   /** Called when an asset tile is clicked. Caller decides which textarea to
@@ -29,11 +36,17 @@ interface LibraryPanelProps {
  * Sticky on desktop so it stays visible as the user scrolls the editor.
  */
 export function LibraryPanel({
+  projectId,
   characters,
   locations,
   onInsert,
   activeField,
 }: LibraryPanelProps) {
+  const router = useRouter();
+  const [editingTarget, setEditingTarget] = useState<AssetReferenceTarget | null>(
+    null,
+  );
+
   const charOptions: MentionOption[] = characters.map((c) => ({
     id: c.id,
     name: c.name,
@@ -47,6 +60,34 @@ export function LibraryPanel({
     kind: 'location',
   }));
   const allOptions: MentionOption[] = [...charOptions, ...locOptions];
+
+  /**
+   * Click behaviour:
+   *   - tile WITH photo → insert @name into the last-focused textarea
+   *   - tile WITHOUT photo → open the reference editor modal so the user
+   *     can upload or AI-generate a photo before using the asset
+   *
+   * The "missing photo gate" matches what Phase 1 needs: an Omni
+   * generation without reference photos breaks visual consistency.
+   */
+  const handleClick = (option: MentionOption) => {
+    if (option.imageUrl) {
+      onInsert(option);
+      return;
+    }
+    const source =
+      option.kind === 'character'
+        ? characters.find((c) => c.id === option.id)
+        : locations.find((l) => l.id === option.id);
+    if (!source) return;
+    setEditingTarget({
+      kind: option.kind,
+      id: source.id,
+      name: source.name,
+      description: source.description,
+      imageUrl: source.imageUrl,
+    });
+  };
 
   return (
     <Card className="md:sticky md:top-4 md:h-fit">
@@ -89,27 +130,54 @@ export function LibraryPanel({
           </TabsList>
 
           <TabsContent value="all" className="mt-3">
-            <Grid options={allOptions} onInsert={onInsert} disabled={!activeField} />
+            <Grid
+              options={allOptions}
+              onClick={handleClick}
+              disabled={!activeField}
+            />
           </TabsContent>
           <TabsContent value="characters" className="mt-3">
-            <Grid options={charOptions} onInsert={onInsert} disabled={!activeField} />
+            <Grid
+              options={charOptions}
+              onClick={handleClick}
+              disabled={!activeField}
+            />
           </TabsContent>
           <TabsContent value="locations" className="mt-3">
-            <Grid options={locOptions} onInsert={onInsert} disabled={!activeField} />
+            <Grid
+              options={locOptions}
+              onClick={handleClick}
+              disabled={!activeField}
+            />
           </TabsContent>
         </Tabs>
       </CardContent>
+
+      <AssetReferenceModal
+        projectId={projectId}
+        open={editingTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingTarget(null);
+        }}
+        target={editingTarget}
+        onSaved={() => {
+          // Server component re-fetches; props refresh into the panel.
+          router.refresh();
+        }}
+      />
     </Card>
   );
 }
 
 function Grid({
   options,
-  onInsert,
+  onClick,
   disabled,
 }: {
   options: MentionOption[];
-  onInsert: (o: MentionOption) => void;
+  onClick: (o: MentionOption) => void;
+  /** Disables tiles WITH a photo (insert blocked). Tiles WITHOUT a photo
+   *  always remain clickable so the user can fix the missing reference. */
   disabled: boolean;
 }) {
   if (options.length === 0) {
@@ -121,22 +189,30 @@ function Grid({
   }
   return (
     <div className="grid grid-cols-2 gap-1.5">
-      {options.map((o) => (
+      {options.map((o) => {
+        const missingPhoto = !o.imageUrl;
+        // Insert is gated by `disabled`; the "fix missing photo" path stays
+        // open regardless so the user can always fill the gap.
+        const tileDisabled = disabled && !missingPhoto;
+        return (
         <button
           key={`${o.kind}-${o.id}`}
           type="button"
-          onClick={() => onInsert(o)}
-          disabled={disabled}
+          onClick={() => onClick(o)}
+          disabled={tileDisabled}
           title={
-            disabled
-              ? 'Clique d\'abord dans Action ou Dialogue'
-              : `Insérer @${o.name}`
+            missingPhoto
+              ? `Ajouter une photo de référence pour @${o.name}`
+              : disabled
+                ? 'Clique d\'abord dans Action ou Dialogue'
+                : `Insérer @${o.name}`
           }
           className={cn(
             'group relative aspect-square overflow-hidden rounded-md border bg-muted transition',
-            disabled
+            tileDisabled
               ? 'cursor-not-allowed opacity-60'
               : 'border-border hover:border-primary/60 hover:ring-2 hover:ring-primary/20',
+            missingPhoto && 'ring-1 ring-yellow-500/50',
           )}
         >
           {o.imageUrl ? (
@@ -169,7 +245,8 @@ function Grid({
             </span>
           )}
         </button>
-      ))}
+        );
+      })}
     </div>
   );
 }
