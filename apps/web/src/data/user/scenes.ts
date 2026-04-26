@@ -318,6 +318,98 @@ export const enrichSceneAction = authActionClient
   });
 
 // ---------------------------------------------------------------------------
+// Split scene — when dialogue overflows Kling's 15s ceiling, cut at a line
+// boundary and create a continuation scene right after this one in the same
+// episode. Action stays on the first scene (it describes the same beat); the
+// continuation scene starts with empty action and keeps the leftover dialogue.
+// ---------------------------------------------------------------------------
+
+export const splitSceneAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      /** Default: 70 syllables (~15s). UI may pass less for tighter cuts. */
+      syllableBudget: z.number().int().min(10).max(200).optional(),
+    }),
+  )
+  .action(async ({ parsedInput, ctx }) => {
+    const { findSplitPoint, SYLLABLE_BUDGET } = await import(
+      '@/app/(app-pages)/projects/_domain/dialogue-split'
+    );
+    const supabase = await createSupabaseClient();
+
+    const { data: row, error } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols
+      .select(
+        'id, title, action, dialogue, series_id, episode_id, location_id' as any,
+      )
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!row) throw new Error('Scène introuvable.');
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const scene = row as any;
+
+    const split = findSplitPoint(
+      scene.dialogue ?? '',
+      parsedInput.syllableBudget ?? SYLLABLE_BUDGET[15],
+    );
+    if (!split) {
+      throw new Error(
+        'Le dialogue tient déjà dans une scène — pas besoin de découper.',
+      );
+    }
+
+    // 1. Trim the source scene's dialogue to the first segment.
+    const trimmedDialogue = split.firstLines.join('\n');
+    {
+      const { error: updateErr } = await supabase
+        .from('scenes')
+        // biome-ignore lint/suspicious/noExplicitAny: cols
+        .update({ dialogue: trimmedDialogue } as any)
+        .eq('id', parsedInput.sceneId);
+      if (updateErr) throw new Error(`update source scene: ${updateErr.message}`);
+    }
+
+    // 2. Insert the continuation scene in the same episode. We give it a
+    //    title derived from the source ("X — suite") to make the link
+    //    obvious in the EpisodesList. Action stays empty so the user
+    //    composes a fresh frame for the continuation.
+    const continuationTitle =
+      typeof scene.title === 'string' && scene.title.trim().length > 0
+        ? `${scene.title.trim()} — suite`
+        : 'Suite de scène';
+    const { data: inserted, error: insertErr } = await supabase
+      .from('scenes')
+      .insert({
+        title: continuationTitle,
+        action: '',
+        dialogue: split.rest.join('\n'),
+        script: '',
+        series_id: scene.series_id,
+        owner_id: ctx.userId,
+        location_id: scene.location_id,
+        // biome-ignore lint/suspicious/noExplicitAny: episode_id col
+        episode_id: scene.episode_id,
+      } as any)
+      .select('id')
+      .single();
+    if (insertErr) throw new Error(`insert continuation: ${insertErr.message}`);
+
+    revalidatePath(
+      `/projects/${scene.series_id}/scenes/${parsedInput.sceneId}`,
+    );
+    revalidatePath(`/projects/${scene.series_id}`);
+    return {
+      sourceSceneId: parsedInput.sceneId,
+      continuationSceneId: inserted.id,
+      firstSyllables: split.firstSyllables,
+      restSyllables: split.restSyllables,
+    };
+  });
+
+// ---------------------------------------------------------------------------
 // Generate scene keyframe — Nano Banana Pro composes a still per scene from
 // the Omni-compiled prompt + project reference photos. The user picks which
 // variant becomes the canonical keyframe (later fed to Kling for video).

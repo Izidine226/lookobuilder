@@ -6,13 +6,27 @@ import { Spinner } from '@/components/ui/spinner';
 import {
   animateSceneAction,
   pollSceneVideoAction,
+  splitSceneAction,
   type SceneEditViewVideoState,
 } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
-import { AlertCircle, Film, Mic, Play, RefreshCw, Square } from 'lucide-react';
+import {
+  AlertCircle,
+  Film,
+  Mic,
+  Play,
+  RefreshCw,
+  Scissors,
+  Square,
+} from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { estimateDialogueDuration } from '../_domain/dialogue-duration';
+import {
+  findSplitPoint,
+  SYLLABLE_BUDGET,
+} from '../_domain/dialogue-split';
 
 interface SceneVideoPanelProps {
   sceneId: string;
@@ -77,6 +91,44 @@ export function SceneVideoPanel({
   }, [estimate.recommendedSeconds, manualOverride]);
 
   const dialogueOverflows = estimate.estimatedSeconds > duration;
+  // Hard overflow: the dialogue can't fit in the LARGEST Kling duration
+  // (15s). The "Découper la scène" button shows up only in that case —
+  // splitting a scene that fits within 15s is unnecessary noise.
+  const wontFitMax = estimate.syllables > SYLLABLE_BUDGET[15];
+  const splitPreview = useMemo(
+    () => (wontFitMax ? findSplitPoint(dialogue ?? '', SYLLABLE_BUDGET[15]) : null),
+    [dialogue, wontFitMax],
+  );
+
+  const router = useRouter();
+  const [isSplitting, setIsSplitting] = useState(false);
+  const splitScene = async () => {
+    if (!splitPreview) return;
+    if (
+      !confirm(
+        `Découper la scène ?\n\n` +
+          `• Cette scène : ${splitPreview.firstLines.length} ligne(s), ${splitPreview.firstSyllables} syllabes\n` +
+          `• Nouvelle scène : ${splitPreview.rest.length} ligne(s), ${splitPreview.restSyllables} syllabes\n\n` +
+          `La nouvelle scène apparaîtra juste après celle-ci dans l'épisode.`,
+      )
+    ) {
+      return;
+    }
+    setIsSplitting(true);
+    try {
+      const res = await splitSceneAction({ sceneId });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      toast.success('Scène découpée. Nouvelle scène créée.');
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec');
+    } finally {
+      setIsSplitting(false);
+    }
+  };
 
   // Browser-side TTS preview. We use the native speechSynthesis API to
   // actually SPEAK the dialogue and time it. No API call, no cost — just
@@ -333,12 +385,38 @@ export function SceneVideoPanel({
                     </>
                   ) : (
                     <>
-                      raccourcis tes répliques : 15s = ~72 syllabes max
-                      (~13-15 mots courts).
+                      le dialogue est trop long pour 15s (~70 syllabes max).
+                      Découpe en deux scènes.
                     </>
                   )}
                 </span>
               </p>
+            )}
+            {splitPreview && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-yellow-500/40 bg-yellow-500/10 px-2 py-1.5">
+                <span className="text-[11px]">
+                  Coupure proposée :{' '}
+                  <strong>{splitPreview.firstLines.length} ligne(s)</strong>{' '}
+                  ici (~{splitPreview.firstSyllables} syll.) +{' '}
+                  <strong>{splitPreview.rest.length} ligne(s)</strong> dans une
+                  nouvelle scène (~{splitPreview.restSyllables} syll.)
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={splitScene}
+                  disabled={isSplitting}
+                  className="h-7"
+                >
+                  {isSplitting ? (
+                    <Spinner className="mr-1 size-3" />
+                  ) : (
+                    <Scissors className="mr-1 size-3" />
+                  )}
+                  Découper la scène
+                </Button>
+              </div>
             )}
           </div>
         )}
