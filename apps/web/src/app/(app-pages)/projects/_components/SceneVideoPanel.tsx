@@ -9,7 +9,7 @@ import {
   type SceneEditViewVideoState,
 } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
-import { AlertCircle, Film, Play, RefreshCw } from 'lucide-react';
+import { AlertCircle, Film, Mic, Play, RefreshCw, Square } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { estimateDialogueDuration } from '../_domain/dialogue-duration';
@@ -24,7 +24,7 @@ interface SceneVideoPanelProps {
   dialogue: string;
 }
 
-const KLING_DURATIONS = [5, 10] as const;
+const KLING_DURATIONS = [5, 10, 15] as const;
 type KlingDuration = (typeof KLING_DURATIONS)[number];
 
 const POLL_INTERVAL_MS = 6_000;
@@ -77,6 +77,51 @@ export function SceneVideoPanel({
   }, [estimate.recommendedSeconds, manualOverride]);
 
   const dialogueOverflows = estimate.estimatedSeconds > duration;
+
+  // Browser-side TTS preview. We use the native speechSynthesis API to
+  // actually SPEAK the dialogue and time it. No API call, no cost — just
+  // a real measurement using whatever French voice the OS exposes.
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [measuredSeconds, setMeasuredSeconds] = useState<number | null>(null);
+  useEffect(() => () => speechSynthesis?.cancel(), []);
+
+  const previewSpeech = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      toast.error('Synthèse vocale non disponible dans ce navigateur.');
+      return;
+    }
+    if (isSpeaking) {
+      speechSynthesis.cancel();
+      setIsSpeaking(false);
+      return;
+    }
+    // Strip "Speaker — " prefixes so the voice doesn't read names.
+    const text = (dialogue ?? '')
+      .split('\n')
+      .map((l) => l.trim().replace(/^[^—–\-]+?\s*[—–\-]\s*/, ''))
+      .filter(Boolean)
+      .join('. ');
+    if (!text) {
+      toast.error('Aucun dialogue à lire.');
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'fr-FR';
+    utter.rate = 1.0;
+    const startedAt = performance.now();
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => {
+      setIsSpeaking(false);
+      const elapsed = (performance.now() - startedAt) / 1000;
+      setMeasuredSeconds(Math.round(elapsed * 10) / 10);
+    };
+    utter.onerror = () => {
+      setIsSpeaking(false);
+      toast.error('Lecture interrompue.');
+    };
+    speechSynthesis.cancel();
+    speechSynthesis.speak(utter);
+  };
 
   const isPolling =
     video.status === 'queued' || video.status === 'processing';
@@ -240,17 +285,41 @@ export function SceneVideoPanel({
           >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>
-                Dialogue : <strong>{estimate.words}</strong> mots
+                Dialogue : <strong>{estimate.words}</strong> mots ·{' '}
+                <strong>{estimate.syllables}</strong> syllabes
                 {estimate.lineCount > 0 && (
                   <> · <strong>{estimate.lineCount}</strong> ligne{estimate.lineCount > 1 ? 's' : ''}</>
                 )}
               </span>
               <span>
-                ≈ <strong>{estimate.estimatedSeconds}s</strong> à dire
+                ≈ <strong>{estimate.estimatedSeconds}s</strong>{' '}
+                <span className="opacity-60">(estimation)</span>
               </span>
+              {measuredSeconds !== null && (
+                <span>
+                  ≈ <strong>{measuredSeconds}s</strong>{' '}
+                  <span className="opacity-60">(mesuré navigateur)</span>
+                </span>
+              )}
               <span>
                 Vidéo : <strong>{duration}s</strong>
               </span>
+              <button
+                type="button"
+                onClick={previewSpeech}
+                className="ml-auto inline-flex items-center gap-1 rounded border bg-background/60 px-2 py-0.5 text-[10px] hover:bg-background"
+                title="Lit le dialogue avec la voix du navigateur pour mesurer la vraie durée."
+              >
+                {isSpeaking ? (
+                  <>
+                    <Square className="size-3" /> Stop
+                  </>
+                ) : (
+                  <>
+                    <Mic className="size-3" /> Tester la lecture
+                  </>
+                )}
+              </button>
             </div>
             {dialogueOverflows && (
               <p className="mt-1 flex items-start gap-1.5">
@@ -258,9 +327,15 @@ export function SceneVideoPanel({
                 <span>
                   Le dialogue dépasse la durée vidéo —{' '}
                   {duration < KLING_DURATIONS[KLING_DURATIONS.length - 1] ? (
-                    <>passe à 10s ou raccourcis tes répliques pour éviter une coupure.</>
+                    <>
+                      monte à {estimate.recommendedSeconds}s ou raccourcis tes
+                      répliques.
+                    </>
                   ) : (
-                    <>raccourcis tes répliques (max ~23 mots pour 10s).</>
+                    <>
+                      raccourcis tes répliques : 15s = ~72 syllabes max
+                      (~13-15 mots courts).
+                    </>
                   )}
                 </span>
               </p>
