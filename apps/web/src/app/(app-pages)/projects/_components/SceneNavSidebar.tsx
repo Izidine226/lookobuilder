@@ -2,7 +2,13 @@
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { CheckCircle2, FilmIcon, ImageIcon, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import {
+  CheckCircle2,
+  FilmIcon,
+  ImageIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
+} from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -17,14 +23,14 @@ interface SceneNavSidebarProps {
 }
 
 /**
- * Vertical "film reel" of the current episode's scenes. Click any tile to
- * jump straight to that scene without going through the project hub. The
- * tile shows the validated keyframe when present, otherwise a placeholder
- * with the scene number — so the user navigates by visual recognition.
+ * Vertical "film reel" of the current episode's scenes — info-dense.
  *
- * Collapsible to a thin rail (~52 px) so the rest of the editor stays
- * spacious on smaller screens. State is component-local for now; we could
- * persist it later via localStorage if the user keeps re-collapsing.
+ * Each tile is a HORIZONTAL card: small 9:16 thumbnail (48 × 84 px) on
+ * the left + title / status to its right. This packs ~8 scenes per
+ * viewport on a typical laptop screen, vs ~2 with the previous full-
+ * width portraits.
+ *
+ * Collapsed mode = just the thumbnail strip, no titles, ~64 px wide.
  */
 export function SceneNavSidebar({
   projectId,
@@ -40,13 +46,13 @@ export function SceneNavSidebar({
     <aside
       className={cn(
         'sticky top-4 hidden self-start rounded-md border bg-muted/10 transition-[width] md:block',
-        collapsed ? 'w-[56px]' : 'w-[200px]',
+        collapsed ? 'w-[64px]' : 'w-[220px]',
       )}
     >
       <div className="flex items-center gap-1 border-b px-2 py-2">
         {!collapsed && (
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="truncate text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
               Épisode
             </p>
             <p className="truncate text-xs font-medium">{episodeTitle}</p>
@@ -69,7 +75,7 @@ export function SceneNavSidebar({
         </Button>
       </div>
 
-      <ul className="space-y-1.5 p-2">
+      <ul className="space-y-1 p-1.5">
         {scenes.map((s) => {
           const active = s.id === activeSceneId;
           return (
@@ -77,57 +83,77 @@ export function SceneNavSidebar({
               <Link
                 href={`/projects/${projectId}/scenes/${s.id}`}
                 className={cn(
-                  'group flex flex-col gap-1 rounded-md border p-1 transition',
+                  'group flex items-center gap-2 rounded-md border p-1 transition',
                   active
                     ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
                     : 'border-transparent hover:border-muted-foreground/30 hover:bg-muted/30',
                 )}
                 title={`Scène ${s.order} — ${s.title}`}
               >
-                <div className="relative aspect-[9/16] overflow-hidden rounded bg-muted">
+                {/* Compact 9:16 thumbnail. Small enough that 8+ tiles
+                    fit on a typical laptop without scrolling. */}
+                <div
+                  className={cn(
+                    'relative shrink-0 overflow-hidden rounded bg-muted',
+                    collapsed ? 'h-[68px] w-[40px]' : 'h-[68px] w-[40px]',
+                  )}
+                >
                   {s.imageUrl ? (
                     <Image
                       src={s.imageUrl}
                       alt={s.title}
                       fill
-                      sizes={collapsed ? '40px' : '180px'}
+                      sizes="48px"
                       className="object-cover"
                       unoptimized
                     />
                   ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-foreground">
+                    <div className="flex h-full w-full items-center justify-center text-muted-foreground">
                       <ImageIcon className="size-3" />
-                      {!collapsed && (
-                        <span className="text-[9px]">Pas d'image</span>
-                      )}
                     </div>
                   )}
-                  <span className="absolute left-1 top-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-bold tabular-nums text-white">
+                  <span className="absolute left-0.5 top-0.5 rounded bg-black/75 px-1 text-[8px] font-bold tabular-nums text-white">
                     {s.order}
                   </span>
                   {s.hasVideo && (
                     <span
-                      className="absolute right-1 top-1 inline-flex size-3.5 items-center justify-center rounded-full bg-primary text-primary-foreground"
+                      className="absolute bottom-0.5 right-0.5 inline-flex size-3 items-center justify-center rounded-full bg-primary text-primary-foreground"
                       title="Vidéo générée"
                     >
-                      <FilmIcon className="size-2" />
-                    </span>
-                  )}
-                  {active && (
-                    <span className="absolute bottom-1 right-1 inline-flex size-3.5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                      <CheckCircle2 className="size-2.5" />
+                      <FilmIcon className="size-1.5" />
                     </span>
                   )}
                 </div>
+
                 {!collapsed && (
-                  <p
-                    className={cn(
-                      'truncate text-[10px]',
-                      active ? 'font-medium' : 'text-muted-foreground',
-                    )}
-                  >
-                    {s.title}
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={cn(
+                        'truncate text-[11px] leading-tight',
+                        active ? 'font-medium' : 'text-muted-foreground',
+                      )}
+                    >
+                      {s.title}
+                    </p>
+                    <div className="mt-0.5 flex items-center gap-1 text-[9px] text-muted-foreground">
+                      {s.imageUrl ? (
+                        <span className="rounded bg-muted px-1">img ✓</span>
+                      ) : (
+                        <span className="rounded bg-muted px-1 opacity-60">
+                          img —
+                        </span>
+                      )}
+                      {s.hasVideo && (
+                        <span className="rounded bg-primary/20 px-1 text-primary">
+                          vidéo ✓
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!collapsed && active && (
+                  <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
                 )}
               </Link>
             </li>
