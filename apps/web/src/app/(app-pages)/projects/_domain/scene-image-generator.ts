@@ -28,6 +28,12 @@ export interface SceneKeyframeInput {
   references: SceneKeyframeReference[];
   /** 9:16 / 16:9 / 1:1. Defaults to 9:16 (vertical TikTok). */
   aspectRatio?: '9:16' | '16:9' | '1:1';
+  /**
+   * Optional free-form user notes appended to the prompt as additional
+   * visual hints ("plus triste", "lumière dorée", "Marie au premier
+   * plan", …). Lets the user iterate without rewriting action/dialogue.
+   */
+  hint?: string;
 }
 
 export interface SceneKeyframeOutput {

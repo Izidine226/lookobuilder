@@ -77,6 +77,16 @@ export interface SceneEditViewImageState {
   selectedUrl: string | null;
   variants: SceneImageVariant[];
   error: string | null;
+  /** Free-form visual hints the user wants the IA to apply on top of
+   *  the action / dialogue. Persisted per scene to survive re-rolls. */
+  hint: string;
+}
+
+export interface EpisodeSceneRef {
+  id: string;
+  title: string;
+  /** 1-based ordinal in the episode. */
+  order: number;
 }
 
 export interface SceneEditView {
@@ -89,6 +99,8 @@ export interface SceneEditView {
     action: string;
     dialogue: string;
   };
+  /** All scenes of the same episode, in order. Drives prev/next nav. */
+  episodeScenes: EpisodeSceneRef[];
   /** Project-level cast available for Omni element/image slot allocation. */
   characters: SceneEditViewCharacter[];
   /** Project-level locations available as visual references. */
@@ -108,7 +120,7 @@ export async function getSceneEditView(
     // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image/video cols
     .select(
       `id, title, action, dialogue, series_id, episode_id,
-       image_url, image_status, image_variants, image_error,
+       image_url, image_status, image_variants, image_error, image_hint,
        video_url, video_status, video_provider, video_job_id, video_error, video_duration_seconds,
        series:series(style),
        episode:episodes(title)` as any,
@@ -122,7 +134,8 @@ export async function getSceneEditView(
 
   // Fetch the project's character + location catalogs so the editor can
   // surface them via @-mention autocomplete and the library panel.
-  const [charsRes, locsRes] = await Promise.all([
+  // Also fetch sibling scenes in the same episode for prev/next navigation.
+  const [charsRes, locsRes, episodeScenesRes] = await Promise.all([
     supabase
       .from('characters')
       // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
@@ -135,7 +148,23 @@ export async function getSceneEditView(
       .select('id, name, description, image_url' as any)
       .eq('series_id', row.series_id)
       .order('created_at', { ascending: true }),
+    // Sibling scenes of the same episode — feed the prev/next nav.
+    supabase
+      .from('scenes')
+      .select('id, title, created_at')
+      // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
+      .eq('episode_id' as any, row.episode_id)
+      .order('created_at', { ascending: true }),
   ]);
+
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
+  const episodeScenes = ((episodeScenesRes?.data ?? []) as any[]).map(
+    (s, i) => ({
+      id: s.id as string,
+      title: (s.title as string) ?? `Scène ${i + 1}`,
+      order: i + 1,
+    }),
+  );
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
   const characters: SceneEditViewCharacter[] = ((charsRes.data ?? []) as any[]).map(
@@ -178,6 +207,7 @@ export async function getSceneEditView(
       action: row.action ?? '',
       dialogue: row.dialogue ?? '',
     },
+    episodeScenes,
     characters,
     locations,
     image: {
@@ -185,6 +215,7 @@ export async function getSceneEditView(
       selectedUrl: row.image_url ?? null,
       variants,
       error: row.image_error ?? null,
+      hint: typeof row.image_hint === 'string' ? row.image_hint : '',
     },
     video: {
       status: (row.video_status ?? 'idle') as SceneVideoStatus,
@@ -429,6 +460,9 @@ export const generateSceneImagesAction = authActionClient
     z.object({
       sceneId: z.string().uuid(),
       count: z.number().int().min(1).max(4).default(2),
+      /** Optional iteration hint. When provided we persist it on the scene
+       *  and feed it to the generator on top of the action / style. */
+      hint: z.string().optional(),
     }),
   )
   .action(async ({ parsedInput }) => {

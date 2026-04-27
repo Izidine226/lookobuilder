@@ -16,6 +16,8 @@ import {
 import { cn } from '@/lib/utils';
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Layers,
   ListOrdered,
   MessageCircle,
@@ -121,6 +123,20 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     tagline: '',
     prompt: '',
   };
+
+  // Prev / next scene resolution. The episode list is ordered by creation;
+  // we just walk one step in either direction. When at the boundary, we
+  // disable the matching button.
+  const currentSceneIndex = view.episodeScenes.findIndex(
+    (s) => s.id === view.scene.id,
+  );
+  const prevScene =
+    currentSceneIndex > 0 ? view.episodeScenes[currentSceneIndex - 1] : null;
+  const nextScene =
+    currentSceneIndex >= 0 && currentSceneIndex < view.episodeScenes.length - 1
+      ? view.episodeScenes[currentSceneIndex + 1]
+      : null;
+  const totalScenes = view.episodeScenes.length;
 
   // Live Omni compilation. Recomputes whenever action/dialogue/style/cast
   // change. Pure function → no IO, safe in render.
@@ -290,12 +306,50 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   return (
     <div className="mx-auto max-w-7xl p-6">
       {/* Header */}
-      <header className="mb-4 flex flex-wrap items-center gap-3">
+      <header className="mb-4 flex flex-wrap items-center gap-2">
         <Link href={`/projects/${view.projectId}`}>
           <Button variant="ghost" size="sm">
             <ArrowLeft className="mr-1 size-4" /> Projet
           </Button>
         </Link>
+
+        {/* Prev / next scene navigation in the same episode. */}
+        {prevScene ? (
+          <Link
+            href={`/projects/${view.projectId}/scenes/${prevScene.id}`}
+            title={`Précédente : ${prevScene.title}`}
+          >
+            <Button variant="outline" size="sm">
+              <ChevronLeft className="mr-1 size-4" />
+              Précédente
+            </Button>
+          </Link>
+        ) : (
+          <Button variant="outline" size="sm" disabled>
+            <ChevronLeft className="mr-1 size-4" /> Précédente
+          </Button>
+        )}
+        {totalScenes > 1 && currentSceneIndex >= 0 && (
+          <span className="rounded bg-muted px-2 py-1 text-[11px] tabular-nums text-muted-foreground">
+            Scène {currentSceneIndex + 1}/{totalScenes}
+          </span>
+        )}
+        {nextScene ? (
+          <Link
+            href={`/projects/${view.projectId}/scenes/${nextScene.id}`}
+            title={`Suivante : ${nextScene.title}`}
+          >
+            <Button variant="outline" size="sm">
+              Suivante
+              <ChevronRight className="ml-1 size-4" />
+            </Button>
+          </Link>
+        ) : (
+          <Button variant="outline" size="sm" disabled>
+            Suivante <ChevronRight className="ml-1 size-4" />
+          </Button>
+        )}
+
         <div className="min-w-0 flex-1">
           <Input
             value={title}

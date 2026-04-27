@@ -32,7 +32,12 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
     const ai = new GoogleGenAI({ apiKey });
 
     const aspect = input.aspectRatio ?? '9:16';
-    const userPrompt = buildPrompt(input.prompt, input.references, aspect);
+    const userPrompt = buildPrompt(
+      input.prompt,
+      input.references,
+      aspect,
+      input.hint?.trim() ?? '',
+    );
 
     // Build multimodal parts: text first, then each reference image inline.
     const parts: Array<
@@ -118,6 +123,7 @@ function buildPrompt(
   omniPrompt: string,
   references: SceneKeyframeReference[],
   aspectRatio: string,
+  hint: string,
 ): string {
   const refLegend = references
     .map((r, i) => {
@@ -142,6 +148,10 @@ function buildPrompt(
     '',
     'Scène à représenter (visuel uniquement) :',
     visualOnlyPrompt,
+    '',
+    hint
+      ? `Notes additionnelles de l'utilisateur (à appliquer en priorité, n'invente rien d'autre) :\n${hint}`
+      : '',
     '',
     'Rappel final : aucun texte visible nulle part dans l\'image. Que des éléments visuels.',
   ]

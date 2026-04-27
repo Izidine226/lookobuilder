@@ -75,6 +75,7 @@ export function SceneImagePanel({
       }
       const fresh = res?.data?.variants ?? [];
       setImage((prev) => ({
+        ...prev,
         status: 'ready',
         selectedUrl: prev.selectedUrl ?? fresh[0]?.url ?? null,
         variants: [...fresh, ...prev.variants].slice(0, 12),

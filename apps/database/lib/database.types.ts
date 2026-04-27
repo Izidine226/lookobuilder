@@ -414,6 +414,7 @@ export type Database = {
           episode_id: string
           id: string
           image_error: string | null
+          image_hint: string
           image_status: Database["public"]["Enums"]["scene_image_status"]
           image_url: string | null
           image_variants: Json
@@ -442,6 +443,7 @@ export type Database = {
           episode_id: string
           id?: string
           image_error?: string | null
+          image_hint?: string
           image_status?: Database["public"]["Enums"]["scene_image_status"]
           image_url?: string | null
           image_variants?: Json
@@ -470,6 +472,7 @@ export type Database = {
           episode_id?: string
           id?: string
           image_error?: string | null
+          image_hint?: string
           image_status?: Database["public"]["Enums"]["scene_image_status"]
           image_url?: string | null
           image_variants?: Json
