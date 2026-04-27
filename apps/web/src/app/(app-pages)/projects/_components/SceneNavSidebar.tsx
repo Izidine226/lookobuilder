@@ -2,7 +2,10 @@
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { moveSceneAction } from '@/data/user/scenes';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   FilmIcon,
   ImageIcon,
@@ -11,7 +14,9 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useState, useTransition } from 'react';
+import { toast } from 'sonner';
 import type { EpisodeSceneRef } from '@/data/user/scenes';
 
 interface SceneNavSidebarProps {
@@ -39,6 +44,23 @@ export function SceneNavSidebar({
   activeSceneId,
 }: SceneNavSidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const router = useRouter();
+  const [pendingId, startTransition] = useTransition();
+  const [movingId, setMovingId] = useState<string | null>(null);
+
+  const move = (sceneId: string, direction: 'up' | 'down') => {
+    setMovingId(sceneId);
+    startTransition(async () => {
+      const res = await moveSceneAction({ sceneId, direction });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+      } else if (res?.data?.moved === false) {
+        toast.message('Déjà au bout');
+      }
+      setMovingId(null);
+      router.refresh();
+    });
+  };
 
   if (scenes.length === 0) return null;
 
@@ -76,8 +98,11 @@ export function SceneNavSidebar({
       </div>
 
       <ul className={cn('space-y-1', collapsed ? 'p-1' : 'p-1.5')}>
-        {scenes.map((s) => {
+        {scenes.map((s, idx) => {
           const active = s.id === activeSceneId;
+          const isFirst = idx === 0;
+          const isLast = idx === scenes.length - 1;
+          const isPending = movingId === s.id && pendingId;
           return (
             <li key={s.id}>
               <Link
@@ -150,6 +175,47 @@ export function SceneNavSidebar({
                         </span>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {!collapsed && (
+                  <div className="flex shrink-0 flex-col gap-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (!isFirst) move(s.id, 'up');
+                      }}
+                      disabled={isFirst || isPending}
+                      title="Monter"
+                      className={cn(
+                        'flex size-4 items-center justify-center rounded text-muted-foreground transition',
+                        isFirst
+                          ? 'opacity-30'
+                          : 'hover:bg-background hover:text-foreground',
+                      )}
+                    >
+                      <ArrowUp className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (!isLast) move(s.id, 'down');
+                      }}
+                      disabled={isLast || isPending}
+                      title="Descendre"
+                      className={cn(
+                        'flex size-4 items-center justify-center rounded text-muted-foreground transition',
+                        isLast
+                          ? 'opacity-30'
+                          : 'hover:bg-background hover:text-foreground',
+                      )}
+                    >
+                      <ArrowDown className="size-3" />
+                    </button>
                   </div>
                 )}
 

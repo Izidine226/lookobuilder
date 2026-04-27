@@ -97,11 +97,13 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       .order('order_index', { ascending: true }),
     supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols pending sync
+      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/order cols pending sync
       .select(
-        'id, title, script, action, dialogue, created_at, episode_id, shots:shots(count)' as any,
+        'id, title, script, action, dialogue, created_at, episode_id, order_index, shots:shots(count)' as any,
       )
       .eq('series_id', id)
+      // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
+      .order('order_index' as any, { ascending: true })
       .order('created_at', { ascending: true }),
     supabase
       .from('characters')
@@ -288,8 +290,11 @@ export const createProjectAction = authActionClient
 
     // 4. Insert scenes attached to that episode. First matched location becomes
     //    the scene's location_id so the scene builder has a hint right away.
+    //    order_index is set explicitly per row (1-based) so the chronological
+    //    order of the LLM decomposition is preserved — bulk inserts otherwise
+    //    don't guarantee created_at monotonicity.
     if (parsedInput.scenes.length > 0) {
-      const rows = parsedInput.scenes.map((s) => {
+      const rows = parsedInput.scenes.map((s, i) => {
         const firstLocName = s.locationNames[0];
         const locId = firstLocName ? locNameToId.get(firstLocName) ?? null : null;
         return {
@@ -302,6 +307,7 @@ export const createProjectAction = authActionClient
           location_id: locId,
           // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
           episode_id: episodeId,
+          order_index: i + 1,
         } as any;
       });
       const { error: scenesErr } = await supabase.from('scenes').insert(rows);
@@ -380,9 +386,23 @@ export const appendToProjectAction = authActionClient
       parsedInput.target ?? { kind: 'lastEpisode' },
     );
 
-    // 4. Append scenes attached to that episode.
+    // 4. Append scenes attached to that episode. We compute the next
+    //    order_index from the current max so the new scenes land AFTER
+    //    every existing one (1-based, monotonic).
     if (parsedInput.scenes.length > 0) {
-      const rows = parsedInput.scenes.map((s) => {
+      const { data: maxRow } = await supabase
+        .from('scenes')
+        // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
+        .select('order_index' as any)
+        // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
+        .eq('episode_id' as any, targetEpisodeId)
+        .order('order_index' as any, { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      // biome-ignore lint/suspicious/noExplicitAny: untyped row
+      const startIndex = ((maxRow as any)?.order_index ?? 0) + 1;
+
+      const rows = parsedInput.scenes.map((s, i) => {
         const firstLocName = s.locationNames[0];
         const locId = firstLocName ? allLocByName.get(firstLocName) ?? null : null;
         return {
@@ -395,6 +415,7 @@ export const appendToProjectAction = authActionClient
           location_id: locId,
           // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
           episode_id: targetEpisodeId,
+          order_index: startIndex + i,
         } as any;
       });
       const { error } = await supabase.from('scenes').insert(rows);

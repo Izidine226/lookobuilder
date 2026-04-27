@@ -156,10 +156,14 @@ export async function getSceneEditView(
     // left-side scene-nav sidebar (thumbnails per scene).
     supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url pending sync
-      .select('id, title, created_at, image_url, video_url' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url + order_index pending sync
+      .select(
+        'id, title, created_at, image_url, video_url, order_index' as any,
+      )
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
       .eq('episode_id' as any, row.episode_id)
+      // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
+      .order('order_index' as any, { ascending: true })
       .order('created_at', { ascending: true }),
   ]);
 
@@ -364,6 +368,82 @@ export const enrichSceneAction = authActionClient
   });
 
 // ---------------------------------------------------------------------------
+// Move scene — swap with the immediate sibling above ("up") or below ("down")
+// in the same episode. Used by the sidebar reorder buttons.
+// ---------------------------------------------------------------------------
+
+export const moveSceneAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      direction: z.enum(['up', 'down']),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+
+    // Load the source scene + its order_index in the episode.
+    const { data: srcRow, error: srcErr } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+      .select('id, episode_id, order_index, series_id' as any)
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    if (srcErr) throw new Error(srcErr.message);
+    if (!srcRow) throw new Error('Scène introuvable.');
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const src = srcRow as any;
+    const srcOrder = (src.order_index as number) ?? 0;
+
+    // Find the sibling we'll swap with — strictly the next neighbour in
+    // the requested direction so a single click moves by 1 step.
+    const { data: siblingRow } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+      .select('id, order_index' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
+      .eq('episode_id' as any, src.episode_id)
+      [parsedInput.direction === 'up' ? 'lt' : 'gt'](
+        'order_index' as any,
+        srcOrder,
+      )
+      // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
+      .order('order_index' as any, {
+        ascending: parsedInput.direction === 'down',
+      })
+      .limit(1)
+      .maybeSingle();
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const sibling = siblingRow as any;
+    if (!sibling) {
+      // Already at the edge — silent no-op so the UI doesn't error out.
+      return { sceneId: parsedInput.sceneId, moved: false };
+    }
+    const siblingOrder = sibling.order_index as number;
+
+    // Swap. Two-step to avoid colliding on a future unique index.
+    await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols
+      .update({ order_index: -1 } as any)
+      .eq('id', parsedInput.sceneId);
+    await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols
+      .update({ order_index: srcOrder } as any)
+      .eq('id', sibling.id);
+    await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols
+      .update({ order_index: siblingOrder } as any)
+      .eq('id', parsedInput.sceneId);
+
+    revalidatePath(`/projects/${src.series_id}/scenes/${parsedInput.sceneId}`);
+    revalidatePath(`/projects/${src.series_id}`);
+    return { sceneId: parsedInput.sceneId, moved: true };
+  });
+
+// ---------------------------------------------------------------------------
 // Split scene — when dialogue overflows Kling's 15s ceiling, cut at a line
 // boundary and create a continuation scene right after this one in the same
 // episode. Action stays on the first scene (it describes the same beat); the
@@ -388,7 +468,7 @@ export const splitSceneAction = authActionClient
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: cols
       .select(
-        'id, title, action, dialogue, series_id, episode_id, location_id' as any,
+        'id, title, action, dialogue, series_id, episode_id, location_id, order_index' as any,
       )
       .eq('id', parsedInput.sceneId)
       .maybeSingle();
@@ -418,10 +498,31 @@ export const splitSceneAction = authActionClient
       if (updateErr) throw new Error(`update source scene: ${updateErr.message}`);
     }
 
-    // 2. Insert the continuation scene in the same episode. We give it a
-    //    title derived from the source ("X — suite") to make the link
-    //    obvious in the EpisodesList. Action stays empty so the user
-    //    composes a fresh frame for the continuation.
+    // 2. Insert the continuation scene in the same episode. To preserve
+    //    chronology, we shift every scene whose order_index is greater than
+    //    the source's by +1, then insert the new scene at source.order + 1.
+    const sourceOrder = (scene.order_index as number) ?? 0;
+    if (sourceOrder > 0) {
+      // Increment downstream scenes (highest first to avoid unique-index
+      // collisions if we ever add one). Plain UPDATE in a single statement.
+      const { data: downstream } = await supabase
+        .from('scenes')
+        // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+        .select('id, order_index' as any)
+        // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
+        .eq('episode_id' as any, scene.episode_id)
+        .gt('order_index' as any, sourceOrder)
+        .order('order_index' as any, { ascending: false });
+      // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+      for (const s of (downstream ?? []) as any[]) {
+        await supabase
+          .from('scenes')
+          // biome-ignore lint/suspicious/noExplicitAny: cols
+          .update({ order_index: s.order_index + 1 } as any)
+          .eq('id', s.id);
+      }
+    }
+
     const continuationTitle =
       typeof scene.title === 'string' && scene.title.trim().length > 0
         ? `${scene.title.trim()} — suite`
@@ -438,6 +539,7 @@ export const splitSceneAction = authActionClient
         location_id: scene.location_id,
         // biome-ignore lint/suspicious/noExplicitAny: episode_id col
         episode_id: scene.episode_id,
+        order_index: sourceOrder + 1,
       } as any)
       .select('id')
       .single();
