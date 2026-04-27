@@ -9,12 +9,18 @@ import {
   deleteEpisodeAction,
   updateEpisodeAction,
 } from '@/data/user/projects';
+import {
+  animateEpisodeAction,
+  generateEpisodeImagesAction,
+} from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
 import {
   ChevronDown,
   ChevronRight,
   FilmIcon,
+  Image as ImageIcon,
   Pencil,
+  Play,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -193,6 +199,97 @@ function EpisodeCard({
     });
   };
 
+  const [isBulkGenerating, setIsBulkGenerating] = useState(false);
+  const [isBulkAnimating, setIsBulkAnimating] = useState(false);
+
+  const generateAllImages = async () => {
+    if (
+      !confirm(
+        `Générer les images-clés pour ${episode.scenes.length} scène(s) ?\n\n` +
+          `Les scènes qui ont déjà une image validée sont ignorées.\n` +
+          `Tu pourras choisir ta variante préférée scène par scène ensuite.`,
+      )
+    ) {
+      return;
+    }
+    setIsBulkGenerating(true);
+    const loading = toast.loading('Phase 1 : génération en cours…');
+    try {
+      const res = await generateEpisodeImagesAction({
+        episodeId: episode.id,
+        count: 2,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError, { id: loading });
+        return;
+      }
+      const data = res?.data;
+      if (data) {
+        const errCount = data.errors.length;
+        toast.success(
+          `${data.generated} scène(s) générée(s)` +
+            (data.skipped ? ` · ${data.skipped} ignorée(s)` : '') +
+            (errCount ? ` · ${errCount} échec(s)` : ''),
+          { id: loading },
+        );
+        if (errCount > 0) {
+          for (const e of data.errors) {
+            toast.error(`${e.sceneId.slice(0, 8)}… : ${e.message}`);
+          }
+        }
+        router.refresh();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec', { id: loading });
+    } finally {
+      setIsBulkGenerating(false);
+    }
+  };
+
+  const animateAll = async () => {
+    if (
+      !confirm(
+        `Animer toutes les scènes validées de l'épisode ?\n\n` +
+          `Seules les scènes qui ont une image-clé sélectionnée et ne sont pas\n` +
+          `déjà animées seront soumises à Kling.`,
+      )
+    ) {
+      return;
+    }
+    setIsBulkAnimating(true);
+    const loading = toast.loading('Phase 2 : Kling en file…');
+    try {
+      const res = await animateEpisodeAction({
+        episodeId: episode.id,
+        durationSeconds: 10,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError, { id: loading });
+        return;
+      }
+      const data = res?.data;
+      if (data) {
+        const errCount = data.errors.length;
+        toast.success(
+          `${data.queued} scène(s) en file Kling` +
+            (data.skipped ? ` · ${data.skipped} ignorée(s)` : '') +
+            (errCount ? ` · ${errCount} échec(s)` : ''),
+          { id: loading },
+        );
+        for (const e of data.errors) {
+          toast.error(`${e.sceneId.slice(0, 8)}… : ${e.message}`);
+        }
+        router.refresh();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec', { id: loading });
+    } finally {
+      setIsBulkAnimating(false);
+    }
+  };
+
+  const bulkBusy = isBulkGenerating || isBulkAnimating;
+
   return (
     <Card>
       <CardHeader className="flex flex-row items-center gap-2 space-y-0 pb-3">
@@ -243,6 +340,43 @@ function EpisodeCard({
         <span className="ml-auto text-xs text-muted-foreground">
           {episode.scenes.length} scène{episode.scenes.length > 1 ? 's' : ''}
         </span>
+
+        {episode.scenes.length > 0 && (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={generateAllImages}
+              disabled={bulkBusy}
+              title="Phase 1 : générer les images-clés de toutes les scènes de l'épisode (2 variantes chacune)"
+              className="h-8"
+            >
+              {isBulkGenerating ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <ImageIcon className="mr-1 size-3.5" />
+              )}
+              Tout générer
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={animateAll}
+              disabled={bulkBusy}
+              title="Phase 2 : animer toutes les scènes validées via Kling"
+              className="h-8"
+            >
+              {isBulkAnimating ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <Play className="mr-1 size-3.5" />
+              )}
+              Tout animer
+            </Button>
+          </>
+        )}
 
         <Button
           type="button"

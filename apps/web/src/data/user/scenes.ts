@@ -600,6 +600,219 @@ export const generateSceneImagesAction = authActionClient
     return { variants: newVariants };
   });
 
+/**
+ * Internal helper: generate Phase 1 keyframes for a single scene without the
+ * action client wrapper, so bulk actions can call it directly.
+ * Returns null when the scene can't generate (no action / dialogue, etc.).
+ */
+async function generateSceneImagesCore(
+  supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
+  sceneId: string,
+  count: number,
+): Promise<{ sceneId: string; variants: SceneImageVariant[] } | null> {
+  const { data: row, error } = await supabase
+    .from('scenes')
+    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols
+    .select(
+      `id, action, dialogue, series_id,
+       series:series(style)` as any,
+    )
+    .eq('id', sceneId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!row) return null;
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row
+  const scene = row as any;
+  const projectId: string = scene.series_id;
+  const styleId: string = scene.series?.style ?? 'natural';
+
+  const [charsRes, locsRes] = await Promise.all([
+    supabase
+      .from('characters')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url
+      .select('id, name, description, image_url' as any)
+      .eq('series_id', projectId),
+    supabase
+      .from('locations')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url
+      .select('id, name, description, image_url' as any)
+      .eq('series_id', projectId),
+  ]);
+  if (charsRes.error) throw new Error(charsRes.error.message);
+  if (locsRes.error) throw new Error(locsRes.error.message);
+
+  // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+  const characters = ((charsRes.data ?? []) as any[]).map((c) => ({
+    id: c.id,
+    name: c.name,
+    description: c.description ?? '',
+    imageUrl: c.image_url ?? null,
+  }));
+
+  const omni = compileSceneToOmni({
+    action: scene.action ?? '',
+    dialogue: scene.dialogue ?? '',
+    characters,
+    style: stylePresetById(styleId) ?? null,
+  });
+  if (!omni.prompt) return null;
+
+  const haystack = `${scene.action ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
+  const usedRefs: SceneKeyframeReference[] = [];
+  const charsByOrder = [...characters]
+    .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
+    .sort((a, b) => {
+      const ia = haystack.indexOf(a.name.toLowerCase());
+      const ib = haystack.indexOf(b.name.toLowerCase());
+      return ia - ib;
+    });
+  for (const c of charsByOrder) {
+    if (!c.imageUrl) continue;
+    usedRefs.push({
+      label: c.name,
+      description: c.description,
+      imageUrl: c.imageUrl,
+      kind: 'character',
+    });
+  }
+  // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+  const locations = ((locsRes.data ?? []) as any[])
+    .filter((l) => l.image_url && haystack.includes(l.name.toLowerCase()));
+  for (const l of locations) {
+    usedRefs.push({
+      label: l.name,
+      description: l.description ?? '',
+      imageUrl: l.image_url,
+      kind: 'location',
+    });
+  }
+
+  await updateSceneImage(supabase, sceneId, {
+    image_status: 'generating',
+    image_error: null,
+  });
+
+  let outputs;
+  try {
+    outputs = await Promise.all(
+      Array.from({ length: count }, () =>
+        sceneImageGenerator.generate({
+          prompt: omni.prompt,
+          references: usedRefs,
+          aspectRatio: '9:16',
+        }),
+      ),
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+    await updateSceneImage(supabase, sceneId, {
+      image_status: 'error',
+      image_error: msg,
+    });
+    throw err;
+  }
+
+  const { data: existingRow } = await supabase
+    .from('scenes')
+    // biome-ignore lint/suspicious/noExplicitAny: image_variants
+    .select('image_variants' as any)
+    .eq('id', sceneId)
+    .maybeSingle();
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row
+  const prior: any[] = Array.isArray((existingRow as any)?.image_variants)
+    ? (existingRow as any).image_variants
+    : [];
+  const now = Date.now();
+  const newVariants = outputs.map((o, i) => ({
+    url: o.imageUrl,
+    createdAt: now + i,
+  }));
+  const merged = [...newVariants, ...prior].slice(0, 12);
+
+  await updateSceneImage(supabase, sceneId, {
+    image_status: 'ready',
+    image_variants: merged,
+    image_error: null,
+  });
+
+  return { sceneId, variants: newVariants };
+}
+
+/**
+ * Bulk Phase 1: generate keyframes for every scene in an episode that has
+ * action+dialogue but no validated keyframe yet. Limited concurrency (2)
+ * to stay below Gemini's rate limits without dragging the wall clock.
+ */
+export const generateEpisodeImagesAction = authActionClient
+  .schema(
+    z.object({
+      episodeId: z.string().uuid(),
+      count: z.number().int().min(1).max(4).default(2),
+      /** When false, scenes that already have a selected keyframe are skipped. */
+      includeAlreadyValidated: z.boolean().default(false),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+
+    const { data: episodeRow, error: epErr } = await supabase
+      .from('episodes')
+      .select('series_id')
+      .eq('id', parsedInput.episodeId)
+      .maybeSingle();
+    if (epErr) throw new Error(epErr.message);
+    if (!episodeRow) throw new Error('Épisode introuvable.');
+    const projectId = episodeRow.series_id as string;
+
+    const { data: sceneRows, error: scenesErr } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+      .select('id, action, dialogue, image_url, created_at' as any)
+      .eq('episode_id', parsedInput.episodeId)
+      .order('created_at', { ascending: true });
+    if (scenesErr) throw new Error(scenesErr.message);
+
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const scenes = ((sceneRows ?? []) as any[]).filter((s) => {
+      if (!String(s.action ?? '').trim() && !String(s.dialogue ?? '').trim()) {
+        return false; // empty scene — nothing to generate
+      }
+      if (!parsedInput.includeAlreadyValidated && s.image_url) {
+        return false; // already validated, skip
+      }
+      return true;
+    });
+
+    const generated: string[] = [];
+    const errors: Array<{ sceneId: string; message: string }> = [];
+
+    // Concurrency = 2: enough to amortize, low enough to avoid quota errors.
+    const queue = [...scenes];
+    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (!next) break;
+        try {
+          await generateSceneImagesCore(supabase, next.id, parsedInput.count);
+          generated.push(next.id);
+        } catch (err) {
+          errors.push({
+            sceneId: next.id,
+            message: err instanceof Error ? err.message : 'Erreur inconnue',
+          });
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    revalidatePath(`/projects/${projectId}`);
+    return {
+      generated: generated.length,
+      skipped: (sceneRows?.length ?? 0) - scenes.length,
+      errors,
+    };
+  });
+
 export const selectSceneImageAction = authActionClient
   .schema(
     z.object({
@@ -773,6 +986,115 @@ export const animateSceneAction = authActionClient
       `/projects/${scene.series_id}/scenes/${parsedInput.sceneId}`,
     );
     return result;
+  });
+
+/**
+ * Bulk Phase 2: fire Kling submits for every scene in an episode that has
+ * a validated keyframe and isn't already animated / processing. The Kling
+ * provider returns 'queued' + jobId immediately, so we kick all submits in
+ * parallel — the existing per-scene polling UI takes over from there.
+ *
+ * Concurrency = 2 to keep parallel-task quota errors at bay (Kling 1303).
+ */
+export const animateEpisodeAction = authActionClient
+  .schema(
+    z.object({
+      episodeId: z.string().uuid(),
+      durationSeconds: z.number().int().min(3).max(15).optional(),
+      aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
+      provider: z.string().optional(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+
+    const { data: episodeRow, error: epErr } = await supabase
+      .from('episodes')
+      .select('series_id')
+      .eq('id', parsedInput.episodeId)
+      .maybeSingle();
+    if (epErr) throw new Error(epErr.message);
+    if (!episodeRow) throw new Error('Épisode introuvable.');
+    const projectId = episodeRow.series_id as string;
+
+    const { data: sceneRows, error: scenesErr } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+      .select(
+        'id, action, dialogue, image_url, video_status, series_id, created_at' as any,
+      )
+      .eq('episode_id', parsedInput.episodeId)
+      .order('created_at', { ascending: true });
+    if (scenesErr) throw new Error(scenesErr.message);
+
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const scenes = ((sceneRows ?? []) as any[]).filter((s) => {
+      if (!s.image_url) return false; // need a validated keyframe
+      // Skip scenes already in flight or done. The user can re-animate one
+      // by one if they want a different result.
+      if (s.video_status === 'queued' || s.video_status === 'processing') return false;
+      if (s.video_status === 'ready') return false;
+      return true;
+    });
+
+    const queued: Array<{ sceneId: string; jobId: string | null }> = [];
+    const errors: Array<{ sceneId: string; message: string }> = [];
+
+    const provider = getVideoProvider(
+      parsedInput.provider as VideoProviderId | undefined,
+    );
+    const aspectRatio = parsedInput.aspectRatio ?? '9:16';
+    const duration = parsedInput.durationSeconds ?? 10;
+
+    const queue = [...scenes];
+    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const scene = queue.shift();
+        if (!scene) break;
+        try {
+          const motionPrompt = await buildKlingPrompt({
+            action: String(scene.action ?? '').trim(),
+            dialogue: String(scene.dialogue ?? '').trim(),
+            durationSeconds: duration,
+          });
+          await updateSceneVideo(supabase, scene.id, {
+            video_status: 'queued',
+            video_provider: parsedInput.provider ?? null,
+            video_error: null,
+            video_duration_seconds: duration,
+          });
+          const result = await provider.animate({
+            imageUrl: scene.image_url,
+            motionPrompt,
+            durationSeconds: duration,
+            aspectRatio,
+          });
+          await updateSceneVideo(supabase, scene.id, {
+            video_status: result.status,
+            video_provider: result.provider,
+            video_job_id: result.jobId ?? null,
+            video_url: result.videoUrl ?? null,
+            video_error: result.error ?? null,
+          });
+          queued.push({ sceneId: scene.id, jobId: result.jobId ?? null });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+          await updateSceneVideo(supabase, scene.id, {
+            video_status: 'error',
+            video_error: msg,
+          });
+          errors.push({ sceneId: scene.id, message: msg });
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    revalidatePath(`/projects/${projectId}`);
+    return {
+      queued: queued.length,
+      skipped: (sceneRows?.length ?? 0) - scenes.length,
+      errors,
+    };
   });
 
 export const pollSceneVideoAction = authActionClient
