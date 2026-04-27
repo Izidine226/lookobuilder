@@ -87,6 +87,10 @@ export interface EpisodeSceneRef {
   title: string;
   /** 1-based ordinal in the episode. */
   order: number;
+  /** Selected keyframe URL (Phase 1) — used as the sidebar thumbnail. */
+  imageUrl: string | null;
+  /** True when Phase 2 has produced a video for this scene. */
+  hasVideo: boolean;
 }
 
 export interface SceneEditView {
@@ -148,21 +152,25 @@ export async function getSceneEditView(
       .select('id, name, description, image_url' as any)
       .eq('series_id', row.series_id)
       .order('created_at', { ascending: true }),
-    // Sibling scenes of the same episode — feed the prev/next nav.
+    // Sibling scenes of the same episode — feed the prev/next nav AND the
+    // left-side scene-nav sidebar (thumbnails per scene).
     supabase
       .from('scenes')
-      .select('id, title, created_at')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url pending sync
+      .select('id, title, created_at, image_url, video_url' as any)
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
       .eq('episode_id' as any, row.episode_id)
       .order('created_at', { ascending: true }),
   ]);
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
-  const episodeScenes = ((episodeScenesRes?.data ?? []) as any[]).map(
+  const episodeScenes: EpisodeSceneRef[] = ((episodeScenesRes?.data ?? []) as any[]).map(
     (s, i) => ({
       id: s.id as string,
       title: (s.title as string) ?? `Scène ${i + 1}`,
       order: i + 1,
+      imageUrl: (s.image_url as string | null | undefined) ?? null,
+      hasVideo: Boolean(s.video_url),
     }),
   );
 

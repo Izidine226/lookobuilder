@@ -38,6 +38,7 @@ import { LibraryPanel } from './LibraryPanel';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { OmniPromptPanel } from './OmniPromptPanel';
 import { SceneImagePanel } from './SceneImagePanel';
+import { SceneNavSidebar } from './SceneNavSidebar';
 import { SceneVideoPanel } from './SceneVideoPanel';
 import { ShotPlanPicker } from './ShotPlanPicker';
 
@@ -304,7 +305,16 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   };
 
   return (
-    <div className="mx-auto max-w-7xl p-6">
+    <div className="mx-auto flex max-w-7xl gap-4 p-6">
+      {view.episodeScenes.length > 1 && (
+        <SceneNavSidebar
+          projectId={view.projectId}
+          episodeTitle={view.episodeTitle}
+          scenes={view.episodeScenes}
+          activeSceneId={view.scene.id}
+        />
+      )}
+      <div className="min-w-0 flex-1">
       {/* Header */}
       <header className="mb-4 flex flex-wrap items-center gap-2">
         <Link href={`/projects/${view.projectId}`}>
@@ -629,6 +639,7 @@ Paul lève les yeux de son livre."
           </CardContent>
         </Card>
       )}
+      </div>
     </div>
   );
 }
