@@ -552,6 +552,7 @@ Paul lève les yeux de son livre."
             view.characters,
             view.locations,
           )}
+          previousVideoUrl={prevScene?.videoUrl ?? null}
         />
         <SceneImagePanel
           sceneId={view.scene.id}

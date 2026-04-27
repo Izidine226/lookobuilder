@@ -12,6 +12,7 @@ import {
   type SceneEditViewImageState,
   type SceneFrame,
 } from '@/data/user/scenes';
+import { extractLastFrameAsDataUrl } from './lib/extract-last-frame';
 import { resizeImageToDataUrl } from './lib/resize-image';
 import { cn } from '@/lib/utils';
 import {
@@ -21,6 +22,7 @@ import {
   ChevronUp,
   Image as ImageIcon,
   RefreshCw,
+  Rewind,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -40,6 +42,10 @@ interface SceneImagePanelProps {
    * surfaces the gap so the user fixes it via the LibraryPanel modal first.
    */
   missingReferences?: Array<{ kind: 'character' | 'location'; name: string }>;
+  /** Previous scene's final video URL. When set on a `frame="start"` panel,
+   *  a "Reprendre depuis la fin" button extracts the last frame and sets
+   *  it as the start image for visual continuity between scenes. */
+  previousVideoUrl?: string | null;
 }
 
 const FRAME_LABEL: Record<SceneFrame, { title: string; emptyHint: string }> = {
@@ -69,8 +75,10 @@ export function SceneImagePanel({
   frame,
   initialImage,
   missingReferences = [],
+  previousVideoUrl = null,
 }: SceneImagePanelProps) {
   const label = FRAME_LABEL[frame];
+  const [isImportingPrev, setIsImportingPrev] = useState(false);
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -160,6 +168,40 @@ export function SceneImagePanel({
     }
   };
 
+  const importFromPrevious = async () => {
+    if (!previousVideoUrl) return;
+    setIsImportingPrev(true);
+    try {
+      const dataUrl = await extractLastFrameAsDataUrl(previousVideoUrl);
+      const res = await importSceneImageAction({
+        sceneId,
+        projectId,
+        frame,
+        imageUrl: dataUrl,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const url = res?.data?.url ?? dataUrl;
+      setImage((prev) => ({
+        ...prev,
+        status: 'ready',
+        selectedUrl: url,
+        variants: [
+          { url, createdAt: Date.now() },
+          ...prev.variants.filter((v) => v.url !== url),
+        ].slice(0, 12),
+        error: null,
+      }));
+      toast.success('Dernière image de la scène précédente importée');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de la récupération');
+    } finally {
+      setIsImportingPrev(false);
+    }
+  };
+
   const select = async (url: string) => {
     const previous = image.selectedUrl;
     setImage((prev) => ({ ...prev, selectedUrl: url }));
@@ -185,6 +227,23 @@ export function SceneImagePanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {frame === 'start' && previousVideoUrl && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={importFromPrevious}
+                disabled={isImportingPrev || isImporting || isGenerating}
+                title="Récupérer la dernière image de la vidéo de la scène précédente pour assurer la continuité visuelle"
+              >
+                {isImportingPrev ? (
+                  <Spinner className="mr-1 size-3.5" />
+                ) : (
+                  <Rewind className="mr-1 size-3.5" />
+                )}
+                Reprendre la précédente
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"

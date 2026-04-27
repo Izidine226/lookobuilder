@@ -92,6 +92,9 @@ export interface EpisodeSceneRef {
   order: number;
   /** Selected start-frame URL — used as the sidebar thumbnail. */
   imageUrl: string | null;
+  /** Final video URL (Phase 2) when ready — exposed so the next scene can
+   *  reuse the last frame as its own start frame for visual continuity. */
+  videoUrl: string | null;
   /** True when Phase 2 has produced a video for this scene. */
   hasVideo: boolean;
 }
@@ -223,6 +226,7 @@ export async function getSceneEditView(
       title: (s.title as string) ?? `Scène ${i + 1}`,
       order: i + 1,
       imageUrl: (s.start_image_url as string | null | undefined) ?? null,
+      videoUrl: (s.video_url as string | null | undefined) ?? null,
       hasVideo: Boolean(s.video_url),
     }),
   );
