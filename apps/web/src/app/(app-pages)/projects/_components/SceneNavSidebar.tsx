@@ -46,7 +46,7 @@ export function SceneNavSidebar({
     <aside
       className={cn(
         'sticky top-4 hidden self-start rounded-md border bg-muted/10 transition-[width] md:block',
-        collapsed ? 'w-[64px]' : 'w-[220px]',
+        collapsed ? 'w-[52px]' : 'w-[220px]',
       )}
     >
       <div className="flex items-center gap-1 border-b px-2 py-2">
@@ -75,7 +75,7 @@ export function SceneNavSidebar({
         </Button>
       </div>
 
-      <ul className="space-y-1 p-1.5">
+      <ul className={cn('space-y-1', collapsed ? 'p-1' : 'p-1.5')}>
         {scenes.map((s) => {
           const active = s.id === activeSceneId;
           return (
@@ -83,7 +83,8 @@ export function SceneNavSidebar({
               <Link
                 href={`/projects/${projectId}/scenes/${s.id}`}
                 className={cn(
-                  'group flex items-center gap-2 rounded-md border p-1 transition',
+                  'group flex items-center rounded-md border transition',
+                  collapsed ? 'p-0.5 justify-center' : 'gap-2 p-1',
                   active
                     ? 'border-primary bg-primary/10 ring-1 ring-primary/30'
                     : 'border-transparent hover:border-muted-foreground/30 hover:bg-muted/30',
