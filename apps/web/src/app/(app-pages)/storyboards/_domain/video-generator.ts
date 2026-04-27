@@ -15,8 +15,11 @@
 export type VideoStatus = 'idle' | 'queued' | 'processing' | 'ready' | 'error';
 
 export interface AnimateInput {
-  /** Source image URL (the selected variant). Remote HTTPS or data URL. */
+  /** Start frame URL — the opening still. Remote HTTPS or data URL. */
   imageUrl: string;
+  /** Optional end frame URL. When provided, providers that support tail
+   *  frames (e.g. Kling `image_tail`) interpolate from start → end. */
+  endImageUrl?: string;
   /** What should happen on screen — short English sentence. */
   motionPrompt: string;
   /** Optional seed + duration hints the provider may or may not honour. */

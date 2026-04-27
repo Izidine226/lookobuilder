@@ -10,6 +10,7 @@ import {
   importSceneImageAction,
   selectSceneImageAction,
   type SceneEditViewImageState,
+  type SceneFrame,
 } from '@/data/user/scenes';
 import { resizeImageToDataUrl } from './lib/resize-image';
 import { cn } from '@/lib/utils';
@@ -30,6 +31,8 @@ import { toast } from 'sonner';
 interface SceneImagePanelProps {
   sceneId: string;
   projectId: string;
+  /** Which keyframe this panel manages: opening or closing still. */
+  frame: SceneFrame;
   initialImage: SceneEditViewImageState;
   /**
    * Catalog assets mentioned in the scene that lack a reference photo.
@@ -38,6 +41,17 @@ interface SceneImagePanelProps {
    */
   missingReferences?: Array<{ kind: 'character' | 'location'; name: string }>;
 }
+
+const FRAME_LABEL: Record<SceneFrame, { title: string; emptyHint: string }> = {
+  start: {
+    title: 'Image de départ',
+    emptyHint: 'Premier instant de la scène — la base d\'où Kling part.',
+  },
+  end: {
+    title: 'Image d\'arrivée',
+    emptyHint: 'Dernier instant de la scène — la cible vers laquelle Kling interpole.',
+  },
+};
 
 const COUNT_OPTIONS = [1, 2, 3, 4] as const;
 
@@ -52,9 +66,11 @@ const COUNT_OPTIONS = [1, 2, 3, 4] as const;
 export function SceneImagePanel({
   sceneId,
   projectId,
+  frame,
   initialImage,
   missingReferences = [],
 }: SceneImagePanelProps) {
+  const label = FRAME_LABEL[frame];
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -76,6 +92,7 @@ export function SceneImagePanel({
     try {
       const res = await generateSceneImagesAction({
         sceneId,
+        frame,
         count,
         hint,
       });
@@ -117,6 +134,7 @@ export function SceneImagePanel({
       const res = await importSceneImageAction({
         sceneId,
         projectId,
+        frame,
         imageUrl: dataUrl,
       });
       if (res?.serverError) {
@@ -145,7 +163,7 @@ export function SceneImagePanel({
   const select = async (url: string) => {
     const previous = image.selectedUrl;
     setImage((prev) => ({ ...prev, selectedUrl: url }));
-    const res = await selectSceneImageAction({ sceneId, projectId, url });
+    const res = await selectSceneImageAction({ sceneId, projectId, frame, url });
     if (res?.serverError) {
       setImage((prev) => ({ ...prev, selectedUrl: previous }));
       toast.error(res.serverError);
@@ -160,12 +178,10 @@ export function SceneImagePanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <CardTitle className="flex items-center gap-2 text-sm">
-              <ImageIcon className="size-4 text-primary" /> Image-clé de la scène
+              <ImageIcon className="size-4 text-primary" /> {label.title}
             </CardTitle>
             <p className="text-[11px] text-muted-foreground">
-              Phase 1 : Nano Banana Pro compose la scène en image fixe à
-              partir de l'action + des photos des personnages présents.
-              Valide visuellement avant de passer à la vidéo.
+              {label.emptyHint}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

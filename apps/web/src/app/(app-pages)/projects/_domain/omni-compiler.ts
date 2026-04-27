@@ -42,6 +42,10 @@ export interface OmniSlot {
 export interface OmniCompileInput {
   action: string;
   dialogue: string;
+  /** Optional camera plan describing how Kling should interpolate from the
+   *  start frame to the end frame. Compiled like action/dialogue so @-mentions
+   *  resolve to the same element_N tags as the rest of the scene. */
+  actionPlan?: string;
   characters: ProjectCharacter[];
   style: StylePreset | null;
 }
@@ -49,6 +53,14 @@ export interface OmniCompileInput {
 export interface OmniCompileResult {
   /** The final Omni-grammar prompt, ready to paste into Kling. */
   prompt: string;
+  /** Per-section compiled fragments (with @names → element_N + shot tags
+   *  expanded). Useful when callers want to assemble a custom Kling brief
+   *  (e.g. motion prompt = camera plan + action) without re-parsing. */
+  compiled: {
+    action: string;
+    actionPlan: string;
+    dialogue: string;
+  };
   slots: OmniSlot[];
   /** Non-fatal hints surfaced to the UI (e.g. character not in catalog). */
   warnings: string[];
@@ -65,8 +77,10 @@ export function compileSceneToOmni(
 
   // 1. Identify which catalog characters appear in the scene text. We match
   //    by exact name (case-insensitive) on the action and dialogue blobs.
-  //    Order = first appearance in (action ∥ dialogue) gives slot index.
-  const haystack = `${input.action}\n${input.dialogue}`.toLowerCase();
+  //    Order = first appearance in (action ∥ actionPlan ∥ dialogue) gives
+  //    the slot index. actionPlan is included so a character first mentioned
+  //    in the camera plan still gets a stable element_N tag.
+  const haystack = `${input.action}\n${input.actionPlan ?? ''}\n${input.dialogue}`.toLowerCase();
   const charactersInOrder: ProjectCharacter[] = [];
   const seen = new Set<string>();
   for (const c of input.characters) {
@@ -149,6 +163,9 @@ export function compileSceneToOmni(
 
   const compiledAction = expandShotTags(replaceNames(input.action.trim()));
   const compiledDialogue = expandShotTags(replaceNames(input.dialogue.trim()));
+  const compiledActionPlan = input.actionPlan
+    ? expandShotTags(replaceNames(input.actionPlan.trim()))
+    : '';
 
   // 4. Assemble the prompt. Format kept simple : a header (style + element
   //    legend), then the action block, then the dialogue block, then the
@@ -175,6 +192,11 @@ export function compileSceneToOmni(
     parts.push(compiledAction);
   }
 
+  if (compiledActionPlan) {
+    parts.push('', '## Camera plan');
+    parts.push(compiledActionPlan);
+  }
+
   if (compiledDialogue) {
     parts.push('', '## Dialogue');
     parts.push(compiledDialogue);
@@ -191,5 +213,14 @@ export function compileSceneToOmni(
 
   const prompt = parts.join('\n').trim();
 
-  return { prompt, slots, warnings };
+  return {
+    prompt,
+    compiled: {
+      action: compiledAction,
+      actionPlan: compiledActionPlan,
+      dialogue: compiledDialogue,
+    },
+    slots,
+    warnings,
+  };
 }

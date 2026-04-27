@@ -7,17 +7,24 @@ import {
   animateSceneAction,
   pollSceneVideoAction,
   splitSceneAction,
+  updateSceneAction,
   type SceneEditViewVideoState,
 } from '@/data/user/scenes';
+import { Label } from '@/components/ui/label';
+import Image from 'next/image';
+import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { cn } from '@/lib/utils';
 import {
   AlertCircle,
   Captions,
+  ChevronDown,
+  ChevronUp,
   Film,
   Mic,
   Play,
   RefreshCw,
   Scissors,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -34,11 +41,26 @@ import { renderSrt, renderVtt } from '../_domain/timeline-to-subtitles';
 interface SceneVideoPanelProps {
   sceneId: string;
   projectId: string;
-  /** True when Phase 1 has produced and the user has selected a keyframe. */
-  hasKeyframe: boolean;
+  /** Selected start-frame URL (Kling `image`). Null until the user picks one. */
+  startImageUrl: string | null;
+  /** Selected end-frame URL (Kling `image_tail`). Null until the user picks one. */
+  endImageUrl: string | null;
+  /** Persisted camera plan — the user's free-text motion brief. */
+  /** Controlled camera-plan value — owned by the editor so the live Omni
+   *  preview reflects every keystroke. Initial value comes from the loader. */
+  actionPlan: string;
+  onActionPlanChange: (next: string) => void;
+  initialActionPlan: string;
   initialVideo: SceneEditViewVideoState;
   /** Live dialogue text. Used to auto-suggest a video duration that fits. */
   dialogue: string;
+  /** Project catalog (characters + locations) for @-mention autocomplete. */
+  mentionOptions: MentionOption[];
+  /** Live-compiled action (omni: @names → element_N, shot tags expanded).
+   *  Shown in the brief preview so the user sees what Kling actually receives. */
+  compiledAction: string;
+  /** Live-compiled camera plan, same Omni rules applied. */
+  compiledActionPlan: string;
 }
 
 const KLING_DURATIONS = [5, 10, 15] as const;
@@ -60,12 +82,23 @@ const POLL_INTERVAL_MS = 6_000;
 export function SceneVideoPanel({
   sceneId,
   projectId,
-  hasKeyframe,
+  startImageUrl,
+  endImageUrl,
+  actionPlan,
+  onActionPlanChange,
+  initialActionPlan,
   initialVideo,
   dialogue,
+  mentionOptions,
+  compiledAction,
+  compiledActionPlan,
 }: SceneVideoPanelProps) {
+  const [briefOpen, setBriefOpen] = useState(false);
   const [video, setVideo] = useState(initialVideo);
   const [submitting, setSubmitting] = useState(false);
+  // Start frame is mandatory; end frame is optional (Kling animates from
+  // the start alone when no tail image is provided).
+  const hasStartFrame = Boolean(startImageUrl);
 
   // Estimate how long the dialogue takes to speak so the user picks a
   // matching Kling duration. Recomputed on every keystroke upstream.
@@ -228,11 +261,21 @@ export function SceneVideoPanel({
   }, [isPolling, sceneId]);
 
   const animate = async () => {
-    if (!hasKeyframe) {
+    if (!hasStartFrame) {
       toast.error(
-        'Sélectionne une image-clé en Phase 1 avant d\'animer.',
+        'Sélectionne au moins une image de départ avant d\'animer.',
       );
       return;
+    }
+    // Persist the camera plan before submitting so a refresh / retry sees
+    // the same brief Kling will see.
+    if (actionPlan !== initialActionPlan) {
+      try {
+        await updateSceneAction({ id: sceneId, projectId, actionPlan });
+      } catch {
+        // Non-fatal — the animate call itself will still use the in-memory
+        // value via the next refresh; we don't block on persistence.
+      }
     }
     setSubmitting(true);
     setVideo((prev) => ({ ...prev, status: 'queued', error: null, url: null }));
@@ -285,8 +328,9 @@ export function SceneVideoPanel({
               <Film className="size-4 text-primary" /> Vidéo de la scène
             </CardTitle>
             <p className="text-[11px] text-muted-foreground">
-              Phase 2 : Kling anime l'image-clé validée. Le mouvement vient
-              de l'action ; les personnages et le décor restent fidèles.
+              Phase 2 : Kling interpole entre l'image de départ et l'image
+              d'arrivée en suivant ton plan d'action. Le décor et les
+              personnages restent fidèles.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -305,7 +349,7 @@ export function SceneVideoPanel({
               size="sm"
               variant={video.url ? 'outline' : 'default'}
               onClick={animate}
-              disabled={!hasKeyframe || submitting || isPolling}
+              disabled={!hasStartFrame || submitting || isPolling}
             >
               {submitting || isPolling ? (
                 <Spinner className="mr-1 size-3.5" />
@@ -321,11 +365,105 @@ export function SceneVideoPanel({
       </CardHeader>
 
       <CardContent className="space-y-3">
-        {!hasKeyframe && (
+        {!hasStartFrame && (
           <p className="rounded-md border border-dashed bg-muted/10 px-3 py-2 text-xs text-muted-foreground">
-            Génère et sélectionne une image-clé en Phase 1 ci-dessus avant
-            de lancer la vidéo.
+            Génère et sélectionne au moins une <strong>image de départ</strong>{' '}
+            ci-dessus avant de lancer la vidéo. L'image d'arrivée est optionnelle —
+            quand elle est présente, Kling interpole entre les deux.
           </p>
+        )}
+
+        {/* Frame previews + camera plan textarea. The plan is persisted on
+            the scene; Kling reads it as the motion brief between start→end. */}
+        <div className="grid gap-3 sm:grid-cols-[auto_1fr]">
+          <div className="flex gap-2">
+            <FrameThumb url={startImageUrl} label="Départ" />
+            <FrameThumb url={endImageUrl} label="Arrivée" />
+          </div>
+          <div className="space-y-1">
+            <Label
+              htmlFor="scene-action-plan"
+              className="flex items-center gap-1.5 text-xs"
+            >
+              <Film className="size-3 text-primary" /> Plan d'action (caméra)
+            </Label>
+            <MentionTextarea
+              id="scene-action-plan"
+              value={actionPlan}
+              onChange={onActionPlanChange}
+              options={mentionOptions}
+              onBlur={() => {
+                if (actionPlan === initialActionPlan) return;
+                void updateSceneAction({
+                  id: sceneId,
+                  projectId,
+                  actionPlan,
+                });
+              }}
+              rows={3}
+              placeholder={`Ex : gros plan sur le portefeuille, puis remontée sur le visage de @Marie, contre-champ sur @Paul qui réagit`}
+              className="text-xs"
+            />
+            <p className="text-[10px] text-muted-foreground">
+              Décris le découpage caméra entre l'image de départ et celle
+              d'arrivée. Ce texte est compilé via Omni (les <code>@noms</code>{' '}
+              deviennent <code>&lt;&lt;&lt;element_N&gt;&gt;&gt;</code>) avant
+              d'être passé à Kling.
+            </p>
+          </div>
+        </div>
+
+        {/* Compiled brief preview — what Kling actually receives. Lets the
+            user verify @mentions / shot tags resolved before burning a credit. */}
+        {(compiledAction || compiledActionPlan) && (
+          <div className="rounded-md border bg-muted/10">
+            <button
+              type="button"
+              onClick={() => setBriefOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs"
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                <Sparkles className="size-3 text-primary" />
+                Brief compilé pour Kling
+                <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                  aperçu
+                </span>
+              </span>
+              {briefOpen ? (
+                <ChevronUp className="size-3.5 text-muted-foreground" />
+              ) : (
+                <ChevronDown className="size-3.5 text-muted-foreground" />
+              )}
+            </button>
+            {briefOpen && (
+              <div className="space-y-2 border-t px-3 py-2 text-[11px]">
+                {compiledActionPlan && (
+                  <div>
+                    <p className="mb-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Camera plan
+                    </p>
+                    <pre className="whitespace-pre-wrap break-words font-mono text-[11px]">
+                      {compiledActionPlan}
+                    </pre>
+                  </div>
+                )}
+                {compiledAction && (
+                  <div>
+                    <p className="mb-0.5 font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Action
+                    </p>
+                    <pre className="whitespace-pre-wrap break-words font-mono text-[11px]">
+                      {compiledAction}
+                    </pre>
+                  </div>
+                )}
+                <p className="text-[10px] text-muted-foreground">
+                  La timeline du dialogue (par tour de parole) est ajoutée
+                  automatiquement côté serveur pour le lip-sync.
+                </p>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Duration audit — actionable info about the dialogue / video fit. */}
@@ -503,6 +641,38 @@ function DurationPicker({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+function FrameThumb({
+  url,
+  label,
+}: {
+  url: string | null;
+  label: string;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <div className="relative aspect-[9/16] w-16 overflow-hidden rounded-md border bg-muted/20">
+        {url ? (
+          <Image
+            src={url}
+            alt={label}
+            fill
+            sizes="64px"
+            className="object-cover"
+            unoptimized
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
+            ?
+          </div>
+        )}
+      </div>
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        {label}
+      </span>
     </div>
   );
 }

@@ -65,6 +65,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const [title, setTitle] = useState(view.scene.title);
   const [action, setAction] = useState(view.scene.action);
   const [dialogue, setDialogue] = useState(view.scene.dialogue);
+  const [actionPlan, setActionPlan] = useState(view.scene.actionPlan);
   const [beats, setBeats] = useState<Beat[] | null>(null);
 
   const actionRef = useRef<HTMLTextAreaElement>(null);
@@ -145,11 +146,12 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     () =>
       compileSceneToOmni({
         action,
+        actionPlan,
         dialogue,
         characters: view.characters,
         style,
       }),
-    [action, dialogue, view.characters, style],
+    [action, actionPlan, dialogue, view.characters, style],
   );
 
   const dirty =
@@ -536,12 +538,26 @@ Paul lève les yeux de son livre."
         )}
       </div>
 
-      {/* Phase 1 — keyframe image */}
-      <div className="mt-4">
+      {/* Phase 1 — start + end keyframes side by side. Both feed Kling
+          (start_image / image_tail) so it interpolates between them. */}
+      <div className="mt-4 grid gap-3 lg:grid-cols-2">
         <SceneImagePanel
           sceneId={view.scene.id}
           projectId={view.projectId}
-          initialImage={view.image}
+          frame="start"
+          initialImage={view.startImage}
+          missingReferences={detectMissingReferences(
+            action,
+            dialogue,
+            view.characters,
+            view.locations,
+          )}
+        />
+        <SceneImagePanel
+          sceneId={view.scene.id}
+          projectId={view.projectId}
+          frame="end"
+          initialImage={view.endImage}
           missingReferences={detectMissingReferences(
             action,
             dialogue,
@@ -551,14 +567,21 @@ Paul lève les yeux de son livre."
         />
       </div>
 
-      {/* Phase 2 — animated video from the validated keyframe */}
+      {/* Phase 2 — animated video interpolating start → end via Kling. */}
       <div className="mt-4">
         <SceneVideoPanel
           sceneId={view.scene.id}
           projectId={view.projectId}
-          hasKeyframe={Boolean(view.image.selectedUrl)}
+          startImageUrl={view.startImage.selectedUrl}
+          endImageUrl={view.endImage.selectedUrl}
+          actionPlan={actionPlan}
+          onActionPlanChange={setActionPlan}
+          initialActionPlan={view.scene.actionPlan}
           initialVideo={view.video}
           dialogue={dialogue}
+          mentionOptions={mentionOptions}
+          compiledAction={omni.compiled.action}
+          compiledActionPlan={omni.compiled.actionPlan}
         />
       </div>
 

@@ -52,30 +52,39 @@ export class KlingVideoGenerator implements VideoGenerator {
     // prefix). Phase 1 stores images as `data:image/png;base64,XXX` so we
     // strip the prefix before submitting; remote URLs pass through.
     const imagePayload = stripDataUrlPrefix(input.imageUrl);
+    const tailPayload = input.endImageUrl
+      ? stripDataUrlPrefix(input.endImageUrl)
+      : undefined;
 
     // 1. Create task
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic body
+    const body: Record<string, any> = {
+      // The public REST API only accepts the canonical version names —
+      // 'kling-v3-omni' / 'kling-video-o1' are CLI-skill internal aliases
+      // and get rejected with code 1201. Valid values for image2video are:
+      //   kling-v1 / -v1-5 / -v1-6 / -v2-master / -v2-1 / -v2-1-master / -v3
+      // Latest stable that supports native audio: kling-v3.
+      model_name: process.env.KLING_MODEL ?? 'kling-v3',
+      image: imagePayload,
+      prompt: input.motionPrompt,
+      duration: String(input.durationSeconds ?? 5),
+      aspect_ratio: input.aspectRatio ?? '9:16',
+      // Native audio: with quoted dialogue lines in the prompt, kling-v3
+      // generates lip-synced speech + ambient soundscape.
+      sound: 'on',
+    };
+    if (tailPayload) {
+      // Kling's image-to-video accepts `image_tail` to interpolate from
+      // start → end. Provider docs: kling-v1-6 / -v2 / -v3 all support it.
+      body.image_tail = tailPayload;
+    }
     const createRes = await fetch(`${KLING_BASE_URL}/v1/videos/image2video`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({
-        // The public REST API only accepts the canonical version names —
-        // 'kling-v3-omni' / 'kling-video-o1' are CLI-skill internal aliases
-        // and get rejected with code 1201. Valid values for image2video are:
-        //   kling-v1 / -v1-5 / -v1-6 / -v2-master / -v2-1 / -v2-1-master
-        //   / -v3
-        // Latest stable that supports native audio: kling-v3.
-        model_name: process.env.KLING_MODEL ?? 'kling-v3',
-        image: imagePayload,
-        prompt: input.motionPrompt,
-        duration: String(input.durationSeconds ?? 5),
-        aspect_ratio: input.aspectRatio ?? '9:16',
-        // Native audio: with quoted dialogue lines in the prompt, kling-v3
-        // generates lip-synced speech + ambient soundscape.
-        sound: 'on',
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!createRes.ok) {

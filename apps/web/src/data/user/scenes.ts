@@ -82,12 +82,15 @@ export interface SceneEditViewImageState {
   hint: string;
 }
 
+/** Which keyframe a generation/import/selection targets. */
+export type SceneFrame = 'start' | 'end';
+
 export interface EpisodeSceneRef {
   id: string;
   title: string;
   /** 1-based ordinal in the episode. */
   order: number;
-  /** Selected keyframe URL (Phase 1) — used as the sidebar thumbnail. */
+  /** Selected start-frame URL — used as the sidebar thumbnail. */
   imageUrl: string | null;
   /** True when Phase 2 has produced a video for this scene. */
   hasVideo: boolean;
@@ -102,6 +105,8 @@ export interface SceneEditView {
     title: string;
     action: string;
     dialogue: string;
+    /** Free-text camera plan that drives the Kling motion prompt. */
+    actionPlan: string;
   };
   /** All scenes of the same episode, in order. Drives prev/next nav. */
   episodeScenes: EpisodeSceneRef[];
@@ -109,10 +114,53 @@ export interface SceneEditView {
   characters: SceneEditViewCharacter[];
   /** Project-level locations available as visual references. */
   locations: SceneEditViewLocation[];
-  /** Keyframe state — drives the Image-clé panel. */
-  image: SceneEditViewImageState;
+  /** Opening frame (fed to Kling as `image`). */
+  startImage: SceneEditViewImageState;
+  /** Closing frame (fed to Kling as `image_tail`). */
+  endImage: SceneEditViewImageState;
   /** Video state — drives the Vidéo panel (Phase 2 / Kling). */
   video: SceneEditViewVideoState;
+}
+
+const FRAME_COLS = {
+  start: {
+    url: 'start_image_url',
+    status: 'start_image_status',
+    variants: 'start_image_variants',
+    hint: 'start_image_hint',
+    error: 'start_image_error',
+  },
+  end: {
+    url: 'end_image_url',
+    status: 'end_image_status',
+    variants: 'end_image_variants',
+    hint: 'end_image_hint',
+    error: 'end_image_error',
+  },
+} as const;
+
+// biome-ignore lint/suspicious/noExplicitAny: untyped jsonb
+function readVariants(raw: any): SceneImageVariant[] {
+  // biome-ignore lint/suspicious/noExplicitAny: untyped jsonb
+  const arr: any[] = Array.isArray(raw) ? raw : [];
+  return arr
+    .filter((v) => typeof v?.url === 'string')
+    .map((v) => ({
+      url: v.url,
+      createdAt: typeof v.createdAt === 'number' ? v.createdAt : Date.now(),
+    }));
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: untyped row
+function readFrameState(row: any, frame: SceneFrame): SceneEditViewImageState {
+  const c = FRAME_COLS[frame];
+  return {
+    status: (row[c.status] ?? 'idle') as SceneImageStatus,
+    selectedUrl: row[c.url] ?? null,
+    variants: readVariants(row[c.variants]),
+    error: row[c.error] ?? null,
+    hint: typeof row[c.hint] === 'string' ? row[c.hint] : '',
+  };
 }
 
 export async function getSceneEditView(
@@ -123,8 +171,9 @@ export async function getSceneEditView(
     .from('scenes')
     // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image/video cols
     .select(
-      `id, title, action, dialogue, series_id, episode_id,
-       image_url, image_status, image_variants, image_error, image_hint,
+      `id, title, action, dialogue, action_plan, series_id, episode_id,
+       start_image_url, start_image_status, start_image_variants, start_image_error, start_image_hint,
+       end_image_url, end_image_status, end_image_variants, end_image_error, end_image_hint,
        video_url, video_status, video_provider, video_job_id, video_error, video_duration_seconds,
        series:series(style),
        episode:episodes(title)` as any,
@@ -158,7 +207,7 @@ export async function getSceneEditView(
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url + order_index pending sync
       .select(
-        'id, title, created_at, image_url, video_url, order_index' as any,
+        'id, title, created_at, start_image_url, video_url, order_index' as any,
       )
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
       .eq('episode_id' as any, row.episode_id)
@@ -173,7 +222,7 @@ export async function getSceneEditView(
       id: s.id as string,
       title: (s.title as string) ?? `Scène ${i + 1}`,
       order: i + 1,
-      imageUrl: (s.image_url as string | null | undefined) ?? null,
+      imageUrl: (s.start_image_url as string | null | undefined) ?? null,
       hasVideo: Boolean(s.video_url),
     }),
   );
@@ -198,17 +247,6 @@ export async function getSceneEditView(
     }),
   );
 
-  // biome-ignore lint/suspicious/noExplicitAny: untyped jsonb
-  const rawVariants: any[] = Array.isArray(row.image_variants)
-    ? row.image_variants
-    : [];
-  const variants: SceneImageVariant[] = rawVariants
-    .filter((v) => typeof v?.url === 'string')
-    .map((v) => ({
-      url: v.url,
-      createdAt: typeof v.createdAt === 'number' ? v.createdAt : Date.now(),
-    }));
-
   return {
     projectId: row.series_id,
     projectStyle: row.series?.style ?? 'natural',
@@ -218,17 +256,13 @@ export async function getSceneEditView(
       title: row.title ?? '',
       action: row.action ?? '',
       dialogue: row.dialogue ?? '',
+      actionPlan: typeof row.action_plan === 'string' ? row.action_plan : '',
     },
     episodeScenes,
     characters,
     locations,
-    image: {
-      status: (row.image_status ?? 'idle') as SceneImageStatus,
-      selectedUrl: row.image_url ?? null,
-      variants,
-      error: row.image_error ?? null,
-      hint: typeof row.image_hint === 'string' ? row.image_hint : '',
-    },
+    startImage: readFrameState(row, 'start'),
+    endImage: readFrameState(row, 'end'),
     video: {
       status: (row.video_status ?? 'idle') as SceneVideoStatus,
       url: row.video_url ?? null,
@@ -255,6 +289,7 @@ export const updateSceneAction = authActionClient
       title: z.string().min(1).max(200).optional(),
       action: z.string().optional(),
       dialogue: z.string().optional(),
+      actionPlan: z.string().optional(),
     }),
   )
   .action(async ({ parsedInput }) => {
@@ -263,6 +298,7 @@ export const updateSceneAction = authActionClient
     if (parsedInput.title !== undefined) patch.title = parsedInput.title;
     if (parsedInput.action !== undefined) patch.action = parsedInput.action;
     if (parsedInput.dialogue !== undefined) patch.dialogue = parsedInput.dialogue;
+    if (parsedInput.actionPlan !== undefined) patch.action_plan = parsedInput.actionPlan;
     const { error } = await supabase
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: column types pending sync
@@ -569,21 +605,24 @@ export const generateSceneImagesAction = authActionClient
   .schema(
     z.object({
       sceneId: z.string().uuid(),
+      /** Which keyframe we're generating: opening or closing still. */
+      frame: z.enum(['start', 'end']).default('start'),
       count: z.number().int().min(1).max(4).default(2),
       /** Optional iteration hint. When provided we persist it on the scene
-       *  and feed it to the generator on top of the action / style. */
+       *  (in the per-frame hint column) and feed it to the generator. */
       hint: z.string().optional(),
     }),
   )
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
+    const cols = FRAME_COLS[parsedInput.frame];
 
     // 1. Load scene + project context for the compiler.
     const { data: row, error } = await supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image_hint cols
+      // biome-ignore lint/suspicious/noExplicitAny: per-frame hint cols
       .select(
-        `id, title, action, dialogue, image_hint, series_id,
+        `id, title, action, dialogue, ${cols.hint}, series_id,
          series:series(style)` as any,
       )
       .eq('id', parsedInput.sceneId)
@@ -686,20 +725,27 @@ export const generateSceneImagesAction = authActionClient
       })),
     });
 
-    // 5. Mark scene as generating BEFORE the call so the UI can poll/show.
+    // 5. Mark frame as generating BEFORE the call so the UI can poll/show.
     await updateSceneImage(supabase, parsedInput.sceneId, {
-      image_status: 'generating',
-      image_error: null,
+      [cols.status]: 'generating',
+      [cols.error]: null,
     });
 
-    // 6. Fan out N parallel calls, one per requested variant.
-    // Resolve the hint: prefer what the user just typed in this submit
-    // (parsedInput.hint), else fall back to the persisted image_hint.
+    // 6. Fan out N parallel calls. Resolve the hint: prefer what the user
+    //    just typed (parsedInput.hint), else the persisted per-frame hint.
     const effectiveHint =
       typeof parsedInput.hint === 'string'
         ? parsedInput.hint
-        // biome-ignore lint/suspicious/noExplicitAny: untyped row
-        : ((scene as any).image_hint ?? '');
+        : (scene[cols.hint] ?? '');
+
+    // Frame-orientation suffix: nudge Nano Banana toward the right instant.
+    const frameHint =
+      parsedInput.frame === 'start'
+        ? 'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.'
+        : 'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive.';
+    const hintWithFrame = effectiveHint
+      ? `${frameHint}\n${effectiveHint}`
+      : frameHint;
 
     let outputs;
     try {
@@ -709,55 +755,52 @@ export const generateSceneImagesAction = authActionClient
             prompt: omni.prompt,
             references: usedRefs,
             aspectRatio: '9:16',
-            hint: effectiveHint,
+            hint: hintWithFrame,
           }),
         ),
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur inconnue';
       await updateSceneImage(supabase, parsedInput.sceneId, {
-        image_status: 'error',
-        image_error: msg,
+        [cols.status]: 'error',
+        [cols.error]: msg,
       });
       throw new Error(msg);
     }
 
-    // 7. Persist variants. We append to existing list rather than replacing
-    //    so the user can keep older drafts as they iterate.
+    // 7. Persist variants — append to keep older drafts available.
     const { data: existingRow } = await supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: image_variants
-      .select('image_variants' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: per-frame variants col
+      .select(cols.variants as any)
       .eq('id', parsedInput.sceneId)
       .maybeSingle();
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
-    const prior: any[] = Array.isArray((existingRow as any)?.image_variants)
-      ? (existingRow as any).image_variants
+    const prior: any[] = Array.isArray((existingRow as any)?.[cols.variants])
+      ? (existingRow as any)[cols.variants]
       : [];
     const now = Date.now();
     const newVariants = outputs.map((o, i) => ({
       url: o.imageUrl,
       createdAt: now + i,
     }));
-    const merged = [...newVariants, ...prior].slice(0, 12); // cap to keep jsonb light
+    const merged = [...newVariants, ...prior].slice(0, 12);
 
-    // Persist the hint that drove this generation so it survives reloads
-    // and the next "Re-générer" round picks the same baseline.
-    // biome-ignore lint/suspicious/noExplicitAny: column types
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic column patch
     const finalPatch: any = {
-      image_status: 'ready',
-      image_variants: merged,
-      image_error: null,
+      [cols.status]: 'ready',
+      [cols.variants]: merged,
+      [cols.error]: null,
     };
     if (parsedInput.hint !== undefined) {
-      finalPatch.image_hint = parsedInput.hint;
+      finalPatch[cols.hint] = parsedInput.hint;
     }
     await updateSceneImage(supabase, parsedInput.sceneId, finalPatch);
 
     revalidatePath(
       `/projects/${projectId}/scenes/${parsedInput.sceneId}`,
     );
-    return { variants: newVariants };
+    return { frame: parsedInput.frame, variants: newVariants };
   });
 
 /**
@@ -769,12 +812,14 @@ async function generateSceneImagesCore(
   supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
   sceneId: string,
   count: number,
+  frame: SceneFrame,
 ): Promise<{ sceneId: string; variants: SceneImageVariant[] } | null> {
+  const cols = FRAME_COLS[frame];
   const { data: row, error } = await supabase
     .from('scenes')
-    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image_hint cols
+    // biome-ignore lint/suspicious/noExplicitAny: per-frame hint col
     .select(
-      `id, action, dialogue, image_hint, series_id,
+      `id, action, dialogue, ${cols.hint}, series_id,
        series:series(style)` as any,
     )
     .eq('id', sceneId)
@@ -848,15 +893,19 @@ async function generateSceneImagesCore(
   }
 
   await updateSceneImage(supabase, sceneId, {
-    image_status: 'generating',
-    image_error: null,
+    [cols.status]: 'generating',
+    [cols.error]: null,
   });
 
-  // biome-ignore lint/suspicious/noExplicitAny: untyped row
   const persistedHint =
-    typeof (scene as any).image_hint === 'string'
-      ? (scene as any).image_hint
-      : '';
+    typeof scene[cols.hint] === 'string' ? scene[cols.hint] : '';
+  const frameHint =
+    frame === 'start'
+      ? 'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.'
+      : 'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive.';
+  const hintWithFrame = persistedHint
+    ? `${frameHint}\n${persistedHint}`
+    : frameHint;
 
   let outputs;
   try {
@@ -866,28 +915,28 @@ async function generateSceneImagesCore(
           prompt: omni.prompt,
           references: usedRefs,
           aspectRatio: '9:16',
-          hint: persistedHint,
+          hint: hintWithFrame,
         }),
       ),
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erreur inconnue';
     await updateSceneImage(supabase, sceneId, {
-      image_status: 'error',
-      image_error: msg,
+      [cols.status]: 'error',
+      [cols.error]: msg,
     });
     throw err;
   }
 
   const { data: existingRow } = await supabase
     .from('scenes')
-    // biome-ignore lint/suspicious/noExplicitAny: image_variants
-    .select('image_variants' as any)
+    // biome-ignore lint/suspicious/noExplicitAny: per-frame variants col
+    .select(cols.variants as any)
     .eq('id', sceneId)
     .maybeSingle();
   // biome-ignore lint/suspicious/noExplicitAny: untyped row
-  const prior: any[] = Array.isArray((existingRow as any)?.image_variants)
-    ? (existingRow as any).image_variants
+  const prior: any[] = Array.isArray((existingRow as any)?.[cols.variants])
+    ? (existingRow as any)[cols.variants]
     : [];
   const now = Date.now();
   const newVariants = outputs.map((o, i) => ({
@@ -897,9 +946,9 @@ async function generateSceneImagesCore(
   const merged = [...newVariants, ...prior].slice(0, 12);
 
   await updateSceneImage(supabase, sceneId, {
-    image_status: 'ready',
-    image_variants: merged,
-    image_error: null,
+    [cols.status]: 'ready',
+    [cols.variants]: merged,
+    [cols.error]: null,
   });
 
   return { sceneId, variants: newVariants };
@@ -934,7 +983,9 @@ export const generateEpisodeImagesAction = authActionClient
     const { data: sceneRows, error: scenesErr } = await supabase
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-      .select('id, action, dialogue, image_url, created_at' as any)
+      .select(
+        'id, action, dialogue, start_image_url, end_image_url, created_at' as any,
+      )
       .eq('episode_id', parsedInput.episodeId)
       .order('created_at', { ascending: true });
     if (scenesErr) throw new Error(scenesErr.message);
@@ -944,8 +995,14 @@ export const generateEpisodeImagesAction = authActionClient
       if (!String(s.action ?? '').trim() && !String(s.dialogue ?? '').trim()) {
         return false; // empty scene — nothing to generate
       }
-      if (!parsedInput.includeAlreadyValidated && s.image_url) {
-        return false; // already validated, skip
+      // Bulk pass generates BOTH frames per scene. If both are already
+      // selected, skip — unless the user opts in.
+      if (
+        !parsedInput.includeAlreadyValidated &&
+        s.start_image_url &&
+        s.end_image_url
+      ) {
+        return false;
       }
       return true;
     });
@@ -960,7 +1017,18 @@ export const generateEpisodeImagesAction = authActionClient
         const next = queue.shift();
         if (!next) break;
         try {
-          await generateSceneImagesCore(supabase, next.id, parsedInput.count);
+          // Generate the missing frame(s). If a frame is already validated
+          // and the user didn't ask for re-gen, leave it alone.
+          const needStart =
+            parsedInput.includeAlreadyValidated || !next.start_image_url;
+          const needEnd =
+            parsedInput.includeAlreadyValidated || !next.end_image_url;
+          if (needStart) {
+            await generateSceneImagesCore(supabase, next.id, parsedInput.count, 'start');
+          }
+          if (needEnd) {
+            await generateSceneImagesCore(supabase, next.id, parsedInput.count, 'end');
+          }
           generated.push(next.id);
         } catch (err) {
           errors.push({
@@ -992,21 +1060,23 @@ export const importSceneImageAction = authActionClient
     z.object({
       sceneId: z.string().uuid(),
       projectId: z.string().uuid(),
+      frame: z.enum(['start', 'end']).default('start'),
       /** Data URL or remote URL. Caller resizes via resize-image.ts. */
       imageUrl: z.string().min(1),
     }),
   )
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
+    const cols = FRAME_COLS[parsedInput.frame];
     const { data: existingRow } = await supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: image_variants
-      .select('image_variants' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: per-frame variants col
+      .select(cols.variants as any)
       .eq('id', parsedInput.sceneId)
       .maybeSingle();
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
-    const prior: any[] = Array.isArray((existingRow as any)?.image_variants)
-      ? (existingRow as any).image_variants
+    const prior: any[] = Array.isArray((existingRow as any)?.[cols.variants])
+      ? (existingRow as any)[cols.variants]
       : [];
     const merged = [
       { url: parsedInput.imageUrl, createdAt: Date.now() },
@@ -1014,15 +1084,15 @@ export const importSceneImageAction = authActionClient
     ].slice(0, 12);
 
     await updateSceneImage(supabase, parsedInput.sceneId, {
-      image_status: 'ready',
-      image_variants: merged,
-      image_url: parsedInput.imageUrl,
-      image_error: null,
+      [cols.status]: 'ready',
+      [cols.variants]: merged,
+      [cols.url]: parsedInput.imageUrl,
+      [cols.error]: null,
     });
     revalidatePath(
       `/projects/${parsedInput.projectId}/scenes/${parsedInput.sceneId}`,
     );
-    return { url: parsedInput.imageUrl };
+    return { frame: parsedInput.frame, url: parsedInput.imageUrl };
   });
 
 export const selectSceneImageAction = authActionClient
@@ -1030,18 +1100,20 @@ export const selectSceneImageAction = authActionClient
     z.object({
       sceneId: z.string().uuid(),
       projectId: z.string().uuid(),
+      frame: z.enum(['start', 'end']).default('start'),
       url: z.string(),
     }),
   )
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
+    const cols = FRAME_COLS[parsedInput.frame];
     await updateSceneImage(supabase, parsedInput.sceneId, {
-      image_url: parsedInput.url,
+      [cols.url]: parsedInput.url,
     });
     revalidatePath(
       `/projects/${parsedInput.projectId}/scenes/${parsedInput.sceneId}`,
     );
-    return { url: parsedInput.url };
+    return { frame: parsedInput.frame, url: parsedInput.url };
   });
 
 async function updateSceneImage(
@@ -1068,10 +1140,13 @@ async function updateSceneImage(
  */
 async function buildKlingPrompt({
   action,
+  actionPlan,
   dialogue,
   durationSeconds,
 }: {
   action: string;
+  /** Free-text camera plan describing how to interpolate from start→end. */
+  actionPlan: string;
   dialogue: string;
   durationSeconds: number;
 }): Promise<string> {
@@ -1080,9 +1155,15 @@ async function buildKlingPrompt({
   );
 
   const parts: string[] = [];
+  // Camera plan takes priority — it's the user's explicit motion brief.
+  // Action stays as scene context. Both feed Kling so it knows what to do
+  // between the start frame and the end frame.
+  if (actionPlan) {
+    parts.push(`Camera plan: ${actionPlan}`);
+  }
   if (action) {
     parts.push(action);
-  } else {
+  } else if (!actionPlan) {
     parts.push('Subtle camera push-in, natural ambient motion.');
   }
 
@@ -1128,27 +1209,55 @@ export const animateSceneAction = authActionClient
     const { data: row, error } = await supabase
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: cols
-      .select('id, action, dialogue, image_url, series_id' as any)
+      .select(
+        'id, action, dialogue, action_plan, start_image_url, end_image_url, series_id, series:series(style)' as any,
+      )
       .eq('id', parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!row) throw new Error('Scène introuvable.');
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
-    if (!scene.image_url) {
+    if (!scene.start_image_url) {
       throw new Error(
-        'Aucune image-clé sélectionnée. Génère et sélectionne une variante en Phase 1 avant d\'animer.',
+        'Aucune image de départ sélectionnée. Génère et sélectionne une variante en Phase 1 avant d\'animer.',
       );
     }
+    // End frame is optional — when absent, Kling animates from the start
+    // frame alone (no `image_tail`), driven purely by the camera plan.
 
-    // 2. Build the motion prompt. Kling-v3 with sound:on can produce
-    //    spoken dialogue when the prompt explicitly quotes the lines and
-    //    asks for lip-synced French speech. We layer:
-    //      - visual: stripped action (shot tags inline)
-    //      - audio:  the dialogue lines, one quoted utterance per speaker
-    //      - meta:   explicit "lip-synced French" cue + ambient sound
+    // 2. Compile through the Omni compiler so @-mentions and shot tags in
+    //    action / actionPlan / dialogue get resolved to element_N tags
+    //    consistent with what Phase 1 used for the keyframes.
+    const { data: charsRows } = await supabase
+      .from('characters')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url
+      .select('id, name, description, image_url' as any)
+      .eq('series_id', scene.series_id);
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const characters = ((charsRows ?? []) as any[]).map((c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description ?? '',
+      imageUrl: c.image_url ?? null,
+    }));
+    const styleId: string = scene.series?.style ?? 'natural';
+    const omni = compileSceneToOmni({
+      action: scene.action ?? '',
+      actionPlan: scene.action_plan ?? '',
+      dialogue: scene.dialogue ?? '',
+      characters,
+      style: stylePresetById(styleId) ?? null,
+    });
+
+    // 3. Build the motion prompt. Kling-v3 with sound:on speaks dialogue
+    //    when lines are quoted with explicit lip-sync cues. We layer:
+    //      - camera plan (user-written): how to interpolate start→end
+    //      - action     : scene context (stripped of shot tags)
+    //      - audio      : per-turn dialogue timeline + lip-sync directive
     const motionPrompt = await buildKlingPrompt({
-      action: (scene.action ?? '').trim(),
+      action: omni.compiled.action,
+      actionPlan: omni.compiled.actionPlan,
       dialogue: (scene.dialogue ?? '').trim(),
       durationSeconds: parsedInput.durationSeconds ?? 5,
     });
@@ -1170,7 +1279,8 @@ export const animateSceneAction = authActionClient
         parsedInput.provider as VideoProviderId | undefined,
       );
       result = await provider.animate({
-        imageUrl: scene.image_url,
+        imageUrl: scene.start_image_url,
+        endImageUrl: scene.end_image_url ?? undefined,
         motionPrompt,
         durationSeconds: parsedInput.durationSeconds ?? 5,
         aspectRatio: parsedInput.aspectRatio ?? '9:16',
@@ -1233,15 +1343,41 @@ export const animateEpisodeAction = authActionClient
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
       .select(
-        'id, action, dialogue, image_url, video_status, series_id, created_at' as any,
+        'id, action, dialogue, action_plan, start_image_url, end_image_url, video_status, series_id, created_at' as any,
       )
       .eq('episode_id', parsedInput.episodeId)
       .order('created_at', { ascending: true });
     if (scenesErr) throw new Error(scenesErr.message);
 
+    // Project cast + style — shared by every scene in the episode, loaded
+    // once so each Kling submit can reuse the same omni compilation context.
+    const { data: charsRows } = await supabase
+      .from('characters')
+      // biome-ignore lint/suspicious/noExplicitAny: image_url
+      .select('id, name, description, image_url' as any)
+      .eq('series_id', projectId);
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const characters = ((charsRows ?? []) as any[]).map((c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description ?? '',
+      imageUrl: c.image_url ?? null,
+    }));
+    const { data: seriesRow } = await supabase
+      .from('series')
+      // biome-ignore lint/suspicious/noExplicitAny: style col
+      .select('style' as any)
+      .eq('id', projectId)
+      .maybeSingle();
+    const style =
+      // biome-ignore lint/suspicious/noExplicitAny: untyped row
+      stylePresetById((seriesRow as any)?.style ?? 'natural') ?? null;
+
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     const scenes = ((sceneRows ?? []) as any[]).filter((s) => {
-      if (!s.image_url) return false; // need a validated keyframe
+      // Start frame is mandatory; end frame is optional (Kling animates
+      // from the start alone when no tail is provided).
+      if (!s.start_image_url) return false;
       // Skip scenes already in flight or done. The user can re-animate one
       // by one if they want a different result.
       if (s.video_status === 'queued' || s.video_status === 'processing') return false;
@@ -1264,8 +1400,16 @@ export const animateEpisodeAction = authActionClient
         const scene = queue.shift();
         if (!scene) break;
         try {
+          const omni = compileSceneToOmni({
+            action: String(scene.action ?? ''),
+            actionPlan: String(scene.action_plan ?? ''),
+            dialogue: String(scene.dialogue ?? ''),
+            characters,
+            style,
+          });
           const motionPrompt = await buildKlingPrompt({
-            action: String(scene.action ?? '').trim(),
+            action: omni.compiled.action,
+            actionPlan: omni.compiled.actionPlan,
             dialogue: String(scene.dialogue ?? '').trim(),
             durationSeconds: duration,
           });
@@ -1276,7 +1420,8 @@ export const animateEpisodeAction = authActionClient
             video_duration_seconds: duration,
           });
           const result = await provider.animate({
-            imageUrl: scene.image_url,
+            imageUrl: scene.start_image_url,
+            endImageUrl: scene.end_image_url ?? undefined,
             motionPrompt,
             durationSeconds: duration,
             aspectRatio,

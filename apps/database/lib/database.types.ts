@@ -406,11 +406,17 @@ export type Database = {
       scenes: {
         Row: {
           action: string
+          action_plan: string
           audio_error: string | null
           audio_status: Database["public"]["Enums"]["scene_audio_status"]
           audio_url: string | null
           created_at: string
           dialogue: string
+          end_image_error: string | null
+          end_image_hint: string
+          end_image_status: Database["public"]["Enums"]["scene_image_status"]
+          end_image_url: string | null
+          end_image_variants: Json
           episode_id: string
           id: string
           image_error: string | null
@@ -423,6 +429,11 @@ export type Database = {
           owner_id: string | null
           script: string
           series_id: string
+          start_image_error: string | null
+          start_image_hint: string
+          start_image_status: Database["public"]["Enums"]["scene_image_status"]
+          start_image_url: string | null
+          start_image_variants: Json
           title: string
           updated_at: string
           video_duration_seconds: number | null
@@ -435,11 +446,17 @@ export type Database = {
         }
         Insert: {
           action?: string
+          action_plan?: string
           audio_error?: string | null
           audio_status?: Database["public"]["Enums"]["scene_audio_status"]
           audio_url?: string | null
           created_at?: string
           dialogue?: string
+          end_image_error?: string | null
+          end_image_hint?: string
+          end_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          end_image_url?: string | null
+          end_image_variants?: Json
           episode_id: string
           id?: string
           image_error?: string | null
@@ -452,6 +469,11 @@ export type Database = {
           owner_id?: string | null
           script?: string
           series_id: string
+          start_image_error?: string | null
+          start_image_hint?: string
+          start_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          start_image_url?: string | null
+          start_image_variants?: Json
           title?: string
           updated_at?: string
           video_duration_seconds?: number | null
@@ -464,11 +486,17 @@ export type Database = {
         }
         Update: {
           action?: string
+          action_plan?: string
           audio_error?: string | null
           audio_status?: Database["public"]["Enums"]["scene_audio_status"]
           audio_url?: string | null
           created_at?: string
           dialogue?: string
+          end_image_error?: string | null
+          end_image_hint?: string
+          end_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          end_image_url?: string | null
+          end_image_variants?: Json
           episode_id?: string
           id?: string
           image_error?: string | null
@@ -481,6 +509,11 @@ export type Database = {
           owner_id?: string | null
           script?: string
           series_id?: string
+          start_image_error?: string | null
+          start_image_hint?: string
+          start_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          start_image_url?: string | null
+          start_image_variants?: Json
           title?: string
           updated_at?: string
           video_duration_seconds?: number | null
