@@ -27,7 +27,7 @@ import {
   Upload,
 } from 'lucide-react';
 import Image from 'next/image';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 interface SceneImagePanelProps {
@@ -201,6 +201,23 @@ export function SceneImagePanel({
       setIsImportingPrev(false);
     }
   };
+
+  // Auto-prefill from the previous scene's video tail. Triggers once when
+  // we land on a fresh scene whose start frame is empty and the previous
+  // scene already has a finished clip — saves the user a click and keeps
+  // visual continuity by default. The manual button still works for retries.
+  const autoPrefilledRef = useRef(false);
+  useEffect(() => {
+    if (autoPrefilledRef.current) return;
+    if (frame !== 'start') return;
+    if (!previousVideoUrl) return;
+    if (image.selectedUrl) return;
+    if (image.variants.length > 0) return;
+    if (image.status === 'generating') return;
+    autoPrefilledRef.current = true;
+    void importFromPrevious();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frame, previousVideoUrl, sceneId]);
 
   const select = async (url: string) => {
     const previous = image.selectedUrl;
