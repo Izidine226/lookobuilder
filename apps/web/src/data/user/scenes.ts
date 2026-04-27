@@ -530,6 +530,142 @@ export const adaptSceneAction = authActionClient
 
 
 // ---------------------------------------------------------------------------
+// Generate action plan — drafts the camera plan ("plan d'action") from the
+// scene's action + dialogue + cast. Optional `notes` field lets the user
+// flag inconsistencies / framing constraints ("Marie est en contre-jour",
+// "le portefeuille est à gauche dans l'image de départ") that the LLM must
+// respect. When the user already has a plan typed and re-runs, we pass
+// that prior plan as a "current draft to refine, not replace from scratch".
+// ---------------------------------------------------------------------------
+
+export const generateActionPlanAction = authActionClient
+  .schema(
+    z.object({
+      action: z.string(),
+      dialogue: z.string(),
+      cast: z.array(z.string()).default([]),
+      /** Optional: existing plan + free-form notes about inconsistencies. */
+      currentPlan: z.string().optional(),
+      styleId: z.string().optional(),
+      /** Free-form instruction from the user when they hit the "Adapter"
+       *  button (e.g. "garde l'ouverture sur Ibrahim, le dialogue commence
+       *  par Zachary qui le regarde"). Highest priority in the rewrite. */
+      userPrompt: z.string().optional(),
+      /** When provided, the previous scene is loaded server-side and fed
+       *  as continuity context (its action, dialogue, action_plan). Lets
+       *  the LLM bridge the cut between scenes. */
+      previousSceneId: z.string().uuid().optional(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+
+    const style = parsedInput.styleId
+      ? stylePresetById(parsedInput.styleId)
+      : null;
+    const ai = new GoogleGenAI({ apiKey });
+
+    // Pull the previous scene if requested. Server-side load avoids
+    // trusting the client to forward a possibly-stale snapshot.
+    let previousContext = '';
+    if (parsedInput.previousSceneId) {
+      const supabase = await createSupabaseClient();
+      const { data: prevRow } = await supabase
+        .from('scenes')
+        // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+        .select('action, dialogue, action_plan' as any)
+        .eq('id', parsedInput.previousSceneId)
+        .maybeSingle();
+      // biome-ignore lint/suspicious/noExplicitAny: untyped row
+      const prev = prevRow as any;
+      if (prev) {
+        previousContext = [
+          '=== SCÈNE PRÉCÉDENTE (contexte, ne pas la réécrire) ===',
+          'Action :',
+          String(prev.action ?? '(vide)'),
+          '',
+          'Dialogue :',
+          String(prev.dialogue ?? '(vide)'),
+          prev.action_plan
+            ? `\nPlan caméra précédent :\n${prev.action_plan}`
+            : '',
+          '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
+    }
+
+    const systemInstruction = [
+      'Tu es chef opérateur. Tu reçois l\'action + le dialogue d\'une scène et tu écris UN PLAN D\'ACTION CAMÉRA — un texte court (1 à 4 phrases) qui décrit le découpage caméra entre l\'image de départ et l\'image d\'arrivée.',
+      '',
+      '=== Format ===',
+      '  • Texte libre, naturel, en français.',
+      '  • Décris le mouvement caméra et les sujets cadrés en séquence (ex. : « gros plan sur le portefeuille, puis remontée sur le visage de @Marie, contre-champ sur @Paul qui réagit »).',
+      '  • OBLIGATOIRE : préfixe TOUJOURS le nom des personnages avec @ (ex. : @Marie, @Paul). Jamais de nom nu. Le @ permet à l\'éditeur de lier chaque mention à la photo de référence du personnage — sans @, la cohérence visuelle est cassée.',
+      '  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose.',
+      '',
+      '=== Règles ===',
+      '  • Reste fidèle aux personnages présents et à l\'action décrite. N\'invente pas d\'événement.',
+      '  • Si l\'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement.',
+      '  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t\'en pour assurer la continuité visuelle/narrative (ouvrir sur le bon sujet, enchaîner sans saut). Tu NE LA RÉÉCRIS PAS.',
+      '  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner, pas un texte à jeter.',
+      '',
+      style && style.id !== 'natural'
+        ? `Style à respecter dans le ton :\n${style.prompt}`
+        : 'Ton naturel, cinématographique.',
+      '',
+      'Retourne un objet JSON avec un unique champ "actionPlan" (string).',
+    ].join('\n');
+
+    const userMessage = [
+      parsedInput.userPrompt?.trim()
+        ? `=== INSTRUCTION UTILISATEUR (prioritaire) ===\n${parsedInput.userPrompt.trim()}\n`
+        : '',
+      previousContext,
+      '=== SCÈNE COURANTE ===',
+      'Action :',
+      parsedInput.action || '(vide)',
+      '',
+      'Dialogue :',
+      parsedInput.dialogue || '(vide)',
+      '',
+      `Cast disponible : ${parsedInput.cast.join(', ') || '(aucun)'}`,
+      parsedInput.currentPlan?.trim()
+        ? `\n=== PLAN ACTUEL (à raffiner) ===\n${parsedInput.currentPlan.trim()}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: MODEL,
+        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        config: {
+          systemInstruction,
+          temperature: 0.4,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: { actionPlan: { type: Type.STRING } },
+            required: ['actionPlan'],
+          },
+        },
+      });
+      const text = response.text;
+      if (!text) throw new Error('Réponse vide.');
+      const parsed = JSON.parse(text) as { actionPlan: string };
+      return parsed;
+    } catch (err) {
+      throw new Error(
+        `Génération du plan échouée : ${err instanceof Error ? err.message : 'erreur'}`,
+      );
+    }
+  });
+
+// ---------------------------------------------------------------------------
 // Move scene — swap with the immediate sibling above ("up") or below ("down")
 // in the same episode. Used by the sidebar reorder buttons.
 // ---------------------------------------------------------------------------

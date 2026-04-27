@@ -39,14 +39,27 @@ export async function extractLastFrameAsDataUrl(
   const maxDimension = opts.maxDimension ?? 1024;
   const endOffset = opts.endOffsetSeconds ?? 0.05;
 
+  // Pre-fetch the file into memory as a blob URL. Two reasons:
+  //   1. Kling's CDN may not advertise byte-range support, in which case
+  //      the browser can't seek past the buffered tail and the auto-extract
+  //      ends up scrubbing nothing (= black canvas).
+  //   2. A blob URL is local — seeks are instant + fully decoded.
+  // Without this step, large remote videos randomly hang on `currentTime =`.
+  const blobUrl = await fetchAsBlobUrl(videoUrl);
+
   const video = document.createElement('video');
-  // crossOrigin must be set BEFORE assigning src so the request goes out
-  // with the right CORS mode. anonymous = no cookies, just CORS headers.
-  video.crossOrigin = 'anonymous';
+  // Attach offscreen so the compositor actually paints frames — detached
+  // <video> elements skip rVFC on some browsers and waitForFrameReady hangs.
+  video.style.position = 'fixed';
+  video.style.left = '-10000px';
+  video.style.top = '0';
+  video.style.width = '2px';
+  video.style.height = '2px';
   video.preload = 'auto';
   video.muted = true; // some browsers refuse to seek non-muted videos in bg
   video.playsInline = true;
-  video.src = videoUrl;
+  video.src = blobUrl;
+  document.body.appendChild(video);
 
   try {
     await waitForLoadedMetadata(video);
@@ -80,7 +93,25 @@ export async function extractLastFrameAsDataUrl(
   } finally {
     video.removeAttribute('src');
     video.load();
+    if (video.parentNode) video.parentNode.removeChild(video);
+    URL.revokeObjectURL(blobUrl);
   }
+}
+
+/**
+ * Fetch a remote video URL and return a local blob URL. Used so that any
+ * subsequent seeks happen against fully-decoded local data — sidesteps
+ * brittle byte-range support on remote CDNs and lets <video> scrub freely.
+ *
+ * Caller is responsible for `URL.revokeObjectURL` once done.
+ */
+export async function fetchAsBlobUrl(url: string): Promise<string> {
+  const res = await fetch(url, { credentials: 'omit' });
+  if (!res.ok) {
+    throw new Error(`Échec du téléchargement de la vidéo (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
 }
 
 /**
@@ -176,11 +207,21 @@ function waitForFrameReady(video: HTMLVideoElement): Promise<void> {
   return new Promise((resolve) => {
     // biome-ignore lint/suspicious/noExplicitAny: rVFC not in lib.dom yet
     const v = video as any;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
     if (typeof v.requestVideoFrameCallback === 'function') {
-      v.requestVideoFrameCallback(() => resolve());
-      return;
+      v.requestVideoFrameCallback(() => done());
+    } else {
+      requestAnimationFrame(() => requestAnimationFrame(() => done()));
     }
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    // Safety net: rVFC may never fire on detached / hidden videos despite
+    // the offscreen attachment. After 500ms, give up waiting and let the
+    // capture run anyway — the black-frame detector will retry if needed.
+    setTimeout(done, 500);
   });
 }
 

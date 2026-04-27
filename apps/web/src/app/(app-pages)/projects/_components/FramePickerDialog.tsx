@@ -14,7 +14,10 @@ import { cn } from '@/lib/utils';
 import { Camera, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { captureFrameFromVideoElement } from './lib/extract-last-frame';
+import {
+  captureFrameFromVideoElement,
+  fetchAsBlobUrl,
+} from './lib/extract-last-frame';
 
 interface FramePickerDialogProps {
   /** URL of the video to scrub through. Falsy → dialog renders nothing. */
@@ -64,6 +67,11 @@ export function FramePickerDialog({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  // Fully-fetched blob URL — using it as the <video> src guarantees seeks
+  // are instant + frame-precise. Without it, scrubbing forward only works
+  // up to the latest buffered byte (Kling CDN may not advertise Ranges).
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Reset capture state whenever the dialog cycles open. Avoids a stale
   // spinner if the previous capture errored mid-flight.
@@ -73,6 +81,43 @@ export function FramePickerDialog({
       setIsPlaying(false);
     }
   }, [open]);
+
+  // Pre-fetch the source URL as a blob each time the dialog opens with a
+  // fresh URL. Cleanup revokes the object URL.
+  useEffect(() => {
+    if (!open || !videoUrl) {
+      setBlobUrl(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadError(null);
+    setBlobUrl(null);
+    fetchAsBlobUrl(videoUrl)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        setBlobUrl(url);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error ? err.message : 'Téléchargement échoué.',
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, videoUrl]);
+
+  // Revoke the previous blob URL when it's swapped out or the dialog closes.
+  useEffect(() => {
+    return () => {
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [blobUrl]);
 
   // Wire video events → React state. The custom transport relies on these
   // (and only these) for its display, so playback driven by either the
@@ -154,17 +199,26 @@ export function FramePickerDialog({
         {videoUrl ? (
           <div className="space-y-2">
             {/* Letterboxed viewer, à la Premiere/CapCut/Resolve. */}
-            <div className="flex max-h-[55vh] items-center justify-center overflow-hidden rounded-md bg-black">
-              <video
-                ref={videoRef}
-                src={videoUrl}
-                crossOrigin="anonymous"
-                playsInline
-                muted
-                preload="auto"
-                onClick={togglePlay}
-                className="max-h-[55vh] w-auto max-w-full cursor-pointer object-contain"
-              />
+            <div className="flex max-h-[55vh] min-h-[200px] items-center justify-center overflow-hidden rounded-md bg-black">
+              {blobUrl ? (
+                <video
+                  ref={videoRef}
+                  src={blobUrl}
+                  playsInline
+                  muted
+                  preload="auto"
+                  onClick={togglePlay}
+                  className="max-h-[55vh] w-auto max-w-full cursor-pointer object-contain"
+                />
+              ) : loadError ? (
+                <p className="px-4 text-center text-xs text-destructive">
+                  {loadError}
+                </p>
+              ) : (
+                <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Spinner className="size-3.5" /> Téléchargement de la vidéo…
+                </span>
+              )}
             </div>
 
             {/* Editor-style transport: play/pause, frame step, scrubber,
@@ -178,7 +232,7 @@ export function FramePickerDialog({
                   onClick={() => seek(currentTime - FRAME_STEP)}
                   className="rounded p-1 hover:bg-background"
                   title="Frame précédente (←)"
-                  disabled={isCapturing}
+                  disabled={isCapturing || !blobUrl}
                 >
                   <ChevronLeft className="size-4" />
                 </button>
@@ -187,7 +241,7 @@ export function FramePickerDialog({
                   onClick={togglePlay}
                   className="rounded bg-primary p-1.5 text-primary-foreground hover:opacity-90"
                   title={isPlaying ? 'Pause (espace)' : 'Lecture (espace)'}
-                  disabled={isCapturing}
+                  disabled={isCapturing || !blobUrl}
                 >
                   {isPlaying ? (
                     <Pause className="size-4" />
@@ -200,7 +254,7 @@ export function FramePickerDialog({
                   onClick={() => seek(currentTime + FRAME_STEP)}
                   className="rounded p-1 hover:bg-background"
                   title="Frame suivante (→)"
-                  disabled={isCapturing}
+                  disabled={isCapturing || !blobUrl}
                 >
                   <ChevronRight className="size-4" />
                 </button>
@@ -238,7 +292,7 @@ export function FramePickerDialog({
             type="button"
             variant="outline"
             onClick={() => onOpenChange(false)}
-            disabled={isCapturing}
+            disabled={isCapturing || !blobUrl}
           >
             Annuler
           </Button>

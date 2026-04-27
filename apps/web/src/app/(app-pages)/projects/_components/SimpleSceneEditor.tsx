@@ -696,10 +696,13 @@ Paul lève les yeux de son livre."
           onActionPlanChange={setActionPlan}
           initialActionPlan={view.scene.actionPlan}
           initialVideo={view.video}
+          action={action}
           dialogue={dialogue}
+          styleId={view.projectStyle}
           mentionOptions={mentionOptions}
           compiledAction={omni.compiled.action}
           compiledActionPlan={omni.compiled.actionPlan}
+          previousSceneId={prevScene?.id ?? null}
         />
       </div>
 

@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
 import {
   animateSceneAction,
+  generateActionPlanAction,
   pollSceneVideoAction,
   splitSceneAction,
   updateSceneAction,
@@ -13,6 +14,7 @@ import {
 import { Label } from '@/components/ui/label';
 import Image from 'next/image';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
+import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import {
   AlertCircle,
@@ -26,6 +28,7 @@ import {
   Scissors,
   Sparkles,
   Square,
+  Wand2,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -52,8 +55,12 @@ interface SceneVideoPanelProps {
   onActionPlanChange: (next: string) => void;
   initialActionPlan: string;
   initialVideo: SceneEditViewVideoState;
+  /** Live action text — feeds the camera-plan generator alongside dialogue. */
+  action: string;
   /** Live dialogue text. Used to auto-suggest a video duration that fits. */
   dialogue: string;
+  /** Project style id, propagated to the LLM helpers. */
+  styleId: string;
   /** Project catalog (characters + locations) for @-mention autocomplete. */
   mentionOptions: MentionOption[];
   /** Live-compiled action (omni: @names → element_N, shot tags expanded).
@@ -61,6 +68,9 @@ interface SceneVideoPanelProps {
   compiledAction: string;
   /** Live-compiled camera plan, same Omni rules applied. */
   compiledActionPlan: string;
+  /** Previous scene id, when one exists — fed to the plan generator as
+   *  continuity context so the bridge between cuts can be fixed. */
+  previousSceneId?: string | null;
 }
 
 const KLING_DURATIONS = [5, 10, 15] as const;
@@ -88,12 +98,65 @@ export function SceneVideoPanel({
   onActionPlanChange,
   initialActionPlan,
   initialVideo,
+  action,
   dialogue,
+  styleId,
   mentionOptions,
   compiledAction,
   compiledActionPlan,
+  previousSceneId = null,
 }: SceneVideoPanelProps) {
   const [briefOpen, setBriefOpen] = useState(false);
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
+  const [adaptPlanOpen, setAdaptPlanOpen] = useState(false);
+  const [adaptPlanPrompt, setAdaptPlanPrompt] = useState('');
+
+  const generatePlan = async (opts: { userPrompt?: string } = {}) => {
+    if (!action.trim() && !dialogue.trim()) {
+      toast.error('Écris au moins l\'action ou un dialogue avant.');
+      return;
+    }
+    setIsGeneratingPlan(true);
+    try {
+      const cast = mentionOptions
+        .filter((m) => m.kind === 'character')
+        .map((m) => m.name);
+      const res = await generateActionPlanAction({
+        action,
+        dialogue,
+        cast,
+        currentPlan: actionPlan,
+        styleId,
+        userPrompt: opts.userPrompt,
+        previousSceneId: previousSceneId ?? undefined,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const plan = res?.data?.actionPlan?.trim();
+      if (!plan) return;
+      onActionPlanChange(plan);
+      // Persist immediately so the live Omni preview + future page loads
+      // see the new plan without waiting for the next blur.
+      try {
+        await updateSceneAction({
+          id: sceneId,
+          projectId,
+          actionPlan: plan,
+        });
+      } catch {
+        // Non-fatal — value is in state, will persist on next blur.
+      }
+      toast.success(
+        actionPlan.trim() ? 'Plan régénéré' : 'Plan d\'action généré',
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec');
+    } finally {
+      setIsGeneratingPlan(false);
+    }
+  };
   const [video, setVideo] = useState(initialVideo);
   const [submitting, setSubmitting] = useState(false);
   // Start frame is mandatory; end frame is optional (Kling animates from
@@ -381,12 +444,118 @@ export function SceneVideoPanel({
             <FrameThumb url={endImageUrl} label="Arrivée" />
           </div>
           <div className="space-y-1">
-            <Label
-              htmlFor="scene-action-plan"
-              className="flex items-center gap-1.5 text-xs"
-            >
-              <Film className="size-3 text-primary" /> Plan d'action (caméra)
-            </Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="scene-action-plan"
+                className="flex items-center gap-1.5 text-xs"
+              >
+                <Film className="size-3 text-primary" /> Plan d'action (caméra)
+              </Label>
+              <div className="flex items-center gap-1.5">
+                {previousSceneId && actionPlan.trim() && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setAdaptPlanOpen((v) => !v)}
+                    disabled={isGeneratingPlan}
+                    className="h-7"
+                    title="Adapter le plan en tenant compte de la scène précédente. Tu précises l'incohérence à corriger."
+                  >
+                    <Wand2 className="mr-1 size-3" />
+                    Adapter
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => generatePlan()}
+                  disabled={isGeneratingPlan}
+                  className="h-7"
+                  title={
+                    actionPlan.trim()
+                      ? 'Régénère le plan en tenant compte de tes notes / incohérences déjà saisies'
+                      : 'Génère un plan caméra à partir de l\'action et du dialogue'
+                  }
+                >
+                  {isGeneratingPlan ? (
+                    <Spinner className="mr-1 size-3" />
+                  ) : (
+                    <Wand2 className="mr-1 size-3" />
+                  )}
+                  {actionPlan.trim() ? 'Régénérer' : 'Générer le plan'}
+                </Button>
+              </div>
+            </div>
+
+            {adaptPlanOpen && previousSceneId && (
+              <div className="rounded-md border bg-muted/10 p-2">
+                <Label
+                  htmlFor="adapt-plan-prompt"
+                  className="flex items-center gap-1.5 text-[11px]"
+                >
+                  Instruction pour adapter le plan
+                  <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                    contexte : scène précédente
+                  </span>
+                </Label>
+                <Textarea
+                  id="adapt-plan-prompt"
+                  value={adaptPlanPrompt}
+                  onChange={(e) => setAdaptPlanPrompt(e.target.value)}
+                  rows={2}
+                  className="mt-1 text-xs"
+                  placeholder={'Ex : "garde l\'ouverture sur @Ibrahim, le contre-champ doit être plus serré", "le dialogue commence par @Zachary qui regarde @Ibrahim"…'}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void generatePlan({ userPrompt: adaptPlanPrompt }).then(
+                        () => {
+                          setAdaptPlanOpen(false);
+                          setAdaptPlanPrompt('');
+                        },
+                      );
+                    }
+                  }}
+                />
+                <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                  <span className="mr-auto text-[10px] text-muted-foreground">
+                    ⌘/Ctrl + Entrée
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setAdaptPlanOpen(false);
+                      setAdaptPlanPrompt('');
+                    }}
+                    disabled={isGeneratingPlan}
+                    className="h-6 text-[11px]"
+                  >
+                    Annuler
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      generatePlan({ userPrompt: adaptPlanPrompt }).then(() => {
+                        setAdaptPlanOpen(false);
+                        setAdaptPlanPrompt('');
+                      })
+                    }
+                    disabled={isGeneratingPlan || !adaptPlanPrompt.trim()}
+                    className="h-6 text-[11px]"
+                  >
+                    {isGeneratingPlan ? (
+                      <Spinner className="mr-1 size-3" />
+                    ) : null}
+                    Adapter
+                  </Button>
+                </div>
+              </div>
+            )}
             <MentionTextarea
               id="scene-action-plan"
               value={actionPlan}
