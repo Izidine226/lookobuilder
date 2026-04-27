@@ -479,9 +479,9 @@ export const generateSceneImagesAction = authActionClient
     // 1. Load scene + project context for the compiler.
     const { data: row, error } = await supabase
       .from('scenes')
-      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols
+      // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image_hint cols
       .select(
-        `id, title, action, dialogue, series_id,
+        `id, title, action, dialogue, image_hint, series_id,
          series:series(style)` as any,
       )
       .eq('id', parsedInput.sceneId)
@@ -591,6 +591,14 @@ export const generateSceneImagesAction = authActionClient
     });
 
     // 6. Fan out N parallel calls, one per requested variant.
+    // Resolve the hint: prefer what the user just typed in this submit
+    // (parsedInput.hint), else fall back to the persisted image_hint.
+    const effectiveHint =
+      typeof parsedInput.hint === 'string'
+        ? parsedInput.hint
+        // biome-ignore lint/suspicious/noExplicitAny: untyped row
+        : ((scene as any).image_hint ?? '');
+
     let outputs;
     try {
       outputs = await Promise.all(
@@ -599,6 +607,7 @@ export const generateSceneImagesAction = authActionClient
             prompt: omni.prompt,
             references: usedRefs,
             aspectRatio: '9:16',
+            hint: effectiveHint,
           }),
         ),
       );
@@ -630,11 +639,18 @@ export const generateSceneImagesAction = authActionClient
     }));
     const merged = [...newVariants, ...prior].slice(0, 12); // cap to keep jsonb light
 
-    await updateSceneImage(supabase, parsedInput.sceneId, {
+    // Persist the hint that drove this generation so it survives reloads
+    // and the next "Re-générer" round picks the same baseline.
+    // biome-ignore lint/suspicious/noExplicitAny: column types
+    const finalPatch: any = {
       image_status: 'ready',
       image_variants: merged,
       image_error: null,
-    });
+    };
+    if (parsedInput.hint !== undefined) {
+      finalPatch.image_hint = parsedInput.hint;
+    }
+    await updateSceneImage(supabase, parsedInput.sceneId, finalPatch);
 
     revalidatePath(
       `/projects/${projectId}/scenes/${parsedInput.sceneId}`,
@@ -654,9 +670,9 @@ async function generateSceneImagesCore(
 ): Promise<{ sceneId: string; variants: SceneImageVariant[] } | null> {
   const { data: row, error } = await supabase
     .from('scenes')
-    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue cols
+    // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image_hint cols
     .select(
-      `id, action, dialogue, series_id,
+      `id, action, dialogue, image_hint, series_id,
        series:series(style)` as any,
     )
     .eq('id', sceneId)
@@ -734,6 +750,12 @@ async function generateSceneImagesCore(
     image_error: null,
   });
 
+  // biome-ignore lint/suspicious/noExplicitAny: untyped row
+  const persistedHint =
+    typeof (scene as any).image_hint === 'string'
+      ? (scene as any).image_hint
+      : '';
+
   let outputs;
   try {
     outputs = await Promise.all(
@@ -742,6 +764,7 @@ async function generateSceneImagesCore(
           prompt: omni.prompt,
           references: usedRefs,
           aspectRatio: '9:16',
+          hint: persistedHint,
         }),
       ),
     );
@@ -853,6 +876,51 @@ export const generateEpisodeImagesAction = authActionClient
       skipped: (sceneRows?.length ?? 0) - scenes.length,
       errors,
     };
+  });
+
+/**
+ * Bypass Phase 1 entirely: the user uploads their own image and we set it
+ * as the validated keyframe straight away. The image is also pushed onto
+ * image_variants[] so it stays selectable later (and re-generations don't
+ * lose it). Status flips to 'ready' so the rest of the pipeline (Phase 2)
+ * unlocks immediately.
+ */
+export const importSceneImageAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      projectId: z.string().uuid(),
+      /** Data URL or remote URL. Caller resizes via resize-image.ts. */
+      imageUrl: z.string().min(1),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    const { data: existingRow } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: image_variants
+      .select('image_variants' as any)
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const prior: any[] = Array.isArray((existingRow as any)?.image_variants)
+      ? (existingRow as any).image_variants
+      : [];
+    const merged = [
+      { url: parsedInput.imageUrl, createdAt: Date.now() },
+      ...prior.filter((v) => v?.url !== parsedInput.imageUrl),
+    ].slice(0, 12);
+
+    await updateSceneImage(supabase, parsedInput.sceneId, {
+      image_status: 'ready',
+      image_variants: merged,
+      image_url: parsedInput.imageUrl,
+      image_error: null,
+    });
+    revalidatePath(
+      `/projects/${parsedInput.projectId}/scenes/${parsedInput.sceneId}`,
+    );
+    return { url: parsedInput.imageUrl };
   });
 
 export const selectSceneImageAction = authActionClient

@@ -2,22 +2,29 @@
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import {
   generateSceneImagesAction,
+  importSceneImageAction,
   selectSceneImageAction,
   type SceneEditViewImageState,
 } from '@/data/user/scenes';
+import { resizeImageToDataUrl } from './lib/resize-image';
 import { cn } from '@/lib/utils';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Image as ImageIcon,
   RefreshCw,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import Image from 'next/image';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 interface SceneImagePanelProps {
@@ -51,6 +58,10 @@ export function SceneImagePanel({
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [hint, setHint] = useState(initialImage.hint ?? '');
+  const [hintOpen, setHintOpen] = useState((initialImage.hint ?? '').length > 0);
+  const [isImporting, setIsImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const blocked = missingReferences.length > 0;
 
   const generate = async () => {
@@ -63,7 +74,11 @@ export function SceneImagePanel({
     setIsGenerating(true);
     setImage((prev) => ({ ...prev, status: 'generating', error: null }));
     try {
-      const res = await generateSceneImagesAction({ sceneId, count });
+      const res = await generateSceneImagesAction({
+        sceneId,
+        count,
+        hint,
+      });
       if (res?.serverError) {
         setImage((prev) => ({
           ...prev,
@@ -88,6 +103,42 @@ export function SceneImagePanel({
       toast.error(msg);
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const importFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      toast.error('Ce n\'est pas une image');
+      return;
+    }
+    setIsImporting(true);
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      const res = await importSceneImageAction({
+        sceneId,
+        projectId,
+        imageUrl: dataUrl,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const url = res?.data?.url ?? dataUrl;
+      setImage((prev) => ({
+        ...prev,
+        status: 'ready',
+        selectedUrl: url,
+        variants: [
+          { url, createdAt: Date.now() },
+          ...prev.variants.filter((v) => v.url !== url),
+        ].slice(0, 12),
+        error: null,
+      }));
+      toast.success('Image importée et sélectionnée');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de l\'import');
+    } finally {
+      setIsImporting(false);
     }
   };
 
@@ -117,7 +168,33 @@ export function SceneImagePanel({
               Valide visuellement avant de passer à la vidéo.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => fileRef.current?.click()}
+              disabled={isImporting || isGenerating}
+              title="Importer ta propre image (bypass Phase 1)"
+            >
+              {isImporting ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <Upload className="mr-1 size-3.5" />
+              )}
+              Importer
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void importFile(f);
+                e.target.value = '';
+              }}
+            />
             <CountPicker count={count} onChange={setCount} disabled={isGenerating} />
             <Button
               type="button"
@@ -178,6 +255,55 @@ export function SceneImagePanel({
             <span className="break-words">{image.error}</span>
           </p>
         )}
+
+        {/* Hint IA — collapsible. Persisted on the scene; appended to the
+            Phase 1 prompt as 'Notes additionnelles'. Lets the user iterate
+            on the keyframe ('plus triste', 'lumière dorée', 'plan large')
+            without rewriting the canonical action / dialogue. */}
+        <div className="rounded-md border bg-muted/10">
+          <button
+            type="button"
+            onClick={() => setHintOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              <Sparkles className="size-3 text-primary" />
+              Notes pour l'IA
+              {hint.trim() && (
+                <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                  actif
+                </span>
+              )}
+            </span>
+            {hintOpen ? (
+              <ChevronUp className="size-3.5 text-muted-foreground" />
+            ) : (
+              <ChevronDown className="size-3.5 text-muted-foreground" />
+            )}
+          </button>
+          {hintOpen && (
+            <div className="space-y-2 border-t px-3 py-2">
+              <Label
+                htmlFor="scene-image-hint"
+                className="sr-only"
+              >
+                Notes IA
+              </Label>
+              <Textarea
+                id="scene-image-hint"
+                value={hint}
+                onChange={(e) => setHint(e.target.value)}
+                rows={2}
+                placeholder={`Ex : "lumière dorée du soir", "Marie au premier plan, l'air triste", "plan plus large", "couleurs désaturées"`}
+                className="text-xs"
+              />
+              <p className="text-[10px] text-muted-foreground">
+                Ces notes s'ajoutent au prompt de Phase 1 pour orienter le
+                rendu sans réécrire l'action. Persistées avec la scène.
+              </p>
+            </div>
+          )}
+        </div>
 
         {image.variants.length === 0 ? (
           <EmptyHint isGenerating={isGenerating} />
