@@ -13,6 +13,7 @@ import {
   type SceneFrame,
 } from '@/data/user/scenes';
 import { extractLastFrameAsDataUrl } from './lib/extract-last-frame';
+import { FramePickerDialog } from './FramePickerDialog';
 import { resizeImageToDataUrl } from './lib/resize-image';
 import { cn } from '@/lib/utils';
 import {
@@ -20,6 +21,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Film,
   Image as ImageIcon,
   RefreshCw,
   Rewind,
@@ -79,6 +81,7 @@ export function SceneImagePanel({
 }: SceneImagePanelProps) {
   const label = FRAME_LABEL[frame];
   const [isImportingPrev, setIsImportingPrev] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -168,33 +171,43 @@ export function SceneImagePanel({
     }
   };
 
+  const persistImportedDataUrl = async (
+    dataUrl: string,
+    successMsg: string,
+  ) => {
+    const res = await importSceneImageAction({
+      sceneId,
+      projectId,
+      frame,
+      imageUrl: dataUrl,
+    });
+    if (res?.serverError) {
+      toast.error(res.serverError);
+      return;
+    }
+    const url = res?.data?.url ?? dataUrl;
+    setImage((prev) => ({
+      ...prev,
+      status: 'ready',
+      selectedUrl: url,
+      variants: [
+        { url, createdAt: Date.now() },
+        ...prev.variants.filter((v) => v.url !== url),
+      ].slice(0, 12),
+      error: null,
+    }));
+    toast.success(successMsg);
+  };
+
   const importFromPrevious = async () => {
     if (!previousVideoUrl) return;
     setIsImportingPrev(true);
     try {
       const dataUrl = await extractLastFrameAsDataUrl(previousVideoUrl);
-      const res = await importSceneImageAction({
-        sceneId,
-        projectId,
-        frame,
-        imageUrl: dataUrl,
-      });
-      if (res?.serverError) {
-        toast.error(res.serverError);
-        return;
-      }
-      const url = res?.data?.url ?? dataUrl;
-      setImage((prev) => ({
-        ...prev,
-        status: 'ready',
-        selectedUrl: url,
-        variants: [
-          { url, createdAt: Date.now() },
-          ...prev.variants.filter((v) => v.url !== url),
-        ].slice(0, 12),
-        error: null,
-      }));
-      toast.success('Dernière image de la scène précédente importée');
+      await persistImportedDataUrl(
+        dataUrl,
+        'Dernière image de la scène précédente importée',
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Échec de la récupération');
     } finally {
@@ -245,21 +258,34 @@ export function SceneImagePanel({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {frame === 'start' && previousVideoUrl && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={importFromPrevious}
-                disabled={isImportingPrev || isImporting || isGenerating}
-                title="Récupérer la dernière image de la vidéo de la scène précédente pour assurer la continuité visuelle"
-              >
-                {isImportingPrev ? (
-                  <Spinner className="mr-1 size-3.5" />
-                ) : (
-                  <Rewind className="mr-1 size-3.5" />
-                )}
-                Reprendre la précédente
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={importFromPrevious}
+                  disabled={isImportingPrev || isImporting || isGenerating}
+                  title="Récupérer la dernière image de la vidéo de la scène précédente"
+                >
+                  {isImportingPrev ? (
+                    <Spinner className="mr-1 size-3.5" />
+                  ) : (
+                    <Rewind className="mr-1 size-3.5" />
+                  )}
+                  Dernière frame
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPickerOpen(true)}
+                  disabled={isImportingPrev || isImporting || isGenerating}
+                  title="Scrubber dans la vidéo précédente et choisir n'importe quelle frame"
+                >
+                  <Film className="mr-1 size-3.5" />
+                  Choisir une frame
+                </Button>
+              </>
             )}
             <Button
               type="button"
@@ -436,6 +462,16 @@ export function SceneImagePanel({
           </div>
         )}
       </CardContent>
+      {frame === 'start' && previousVideoUrl && (
+        <FramePickerDialog
+          videoUrl={previousVideoUrl}
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          onPick={(dataUrl) =>
+            persistImportedDataUrl(dataUrl, 'Frame capturée et importée')
+          }
+        />
+      )}
     </Card>
   );
 }

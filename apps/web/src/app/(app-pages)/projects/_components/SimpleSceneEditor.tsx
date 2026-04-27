@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  adaptSceneAction,
   enrichSceneAction,
   generateDialogueAction,
   sequenceSceneAction,
@@ -23,6 +24,7 @@ import {
   MessageCircle,
   Save,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
@@ -117,6 +119,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const [isSaving, startSaving] = useTransition();
   const [isEnriching, setIsEnriching] = useState(false);
   const [isSequencing, setIsSequencing] = useState(false);
+  const [isAdapting, setIsAdapting] = useState(false);
   const [isGeneratingDialogue, setIsGeneratingDialogue] = useState(false);
 
   const style: StylePreset = stylePresetById(view.projectStyle) ?? {
@@ -251,6 +254,45 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
       toast.error(err instanceof Error ? err.message : 'Échec');
     } finally {
       setIsEnriching(false);
+    }
+  };
+
+  const [adaptPrompt, setAdaptPrompt] = useState('');
+  const [adaptOpen, setAdaptOpen] = useState(false);
+  const runAdapt = async () => {
+    if (!adaptPrompt.trim()) {
+      toast.error('Tape une instruction d\'abord.');
+      return;
+    }
+    if (!action.trim() && !dialogue.trim()) {
+      toast.error('Écris au moins quelque chose à adapter.');
+      return;
+    }
+    setIsAdapting(true);
+    try {
+      const res = await adaptSceneAction({
+        sceneId: view.scene.id,
+        action,
+        dialogue,
+        prompt: adaptPrompt,
+        styleId: view.projectStyle,
+        previousSceneId: prevScene?.id,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      if (res?.data) {
+        setAction(res.data.action);
+        setDialogue(res.data.dialogue);
+        setAdaptOpen(false);
+        setAdaptPrompt('');
+        toast.success('Scène adaptée');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec');
+    } finally {
+      setIsAdapting(false);
     }
   };
 
@@ -509,7 +551,7 @@ Paul lève les yeux de son livre."
           type="button"
           variant="secondary"
           onClick={enrich}
-          disabled={isEnriching || isSequencing}
+          disabled={isEnriching || isSequencing || isAdapting}
         >
           {isEnriching ? (
             <Spinner className="mr-1 size-4" />
@@ -522,7 +564,7 @@ Paul lève les yeux de son livre."
           type="button"
           variant="outline"
           onClick={sequence}
-          disabled={isEnriching || isSequencing}
+          disabled={isEnriching || isSequencing || isAdapting}
         >
           {isSequencing ? (
             <Spinner className="mr-1 size-4" />
@@ -531,12 +573,87 @@ Paul lève les yeux de son livre."
           )}
           Mode réalisateur (découper en plans)
         </Button>
-        {style.tagline && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setAdaptOpen((v) => !v)}
+          disabled={isEnriching || isSequencing || isAdapting}
+          title="Réécrit l'action et le dialogue selon une instruction libre"
+        >
+          {isAdapting ? (
+            <Spinner className="mr-1 size-4" />
+          ) : (
+            <Wand2 className="mr-1 size-4" />
+          )}
+          Adapter avec un prompt
+        </Button>
+        {style.tagline && !adaptOpen && (
           <span className="ml-auto text-[11px] text-muted-foreground">
             {style.tagline}
           </span>
         )}
       </div>
+
+      {adaptOpen && (
+        <div className="mt-2 rounded-md border bg-muted/10 p-3">
+          <Label htmlFor="adapt-prompt" className="text-xs">
+            Instruction pour adapter la scène
+            {prevScene && (
+              <span className="ml-1.5 rounded bg-primary/15 px-1 py-0.5 text-[10px] uppercase tracking-wide text-primary">
+                contexte : scène précédente
+              </span>
+            )}
+          </Label>
+          <Textarea
+            id="adapt-prompt"
+            value={adaptPrompt}
+            onChange={(e) => setAdaptPrompt(e.target.value)}
+            placeholder={
+              prevScene
+                ? 'Ex : "enchaîne sur la fin de la scène précédente", "garde la même tension mais déplace l\'action sur Marie", "ajoute une réplique d\'ouverture qui répond à Paul"…'
+                : 'Ex : "rends Marie plus hésitante", "raccourcis le dialogue à 5s", "commence par une question"…'
+            }
+            rows={3}
+            className="mt-1 text-sm"
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void runAdapt();
+              }
+            }}
+          />
+          <div className="mt-2 flex items-center justify-end gap-2">
+            <span className="mr-auto text-[10px] text-muted-foreground">
+              ⌘/Ctrl + Entrée pour lancer
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setAdaptOpen(false);
+                setAdaptPrompt('');
+              }}
+              disabled={isAdapting}
+            >
+              Annuler
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={runAdapt}
+              disabled={isAdapting || !adaptPrompt.trim()}
+            >
+              {isAdapting ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <Wand2 className="mr-1 size-3.5" />
+              )}
+              Adapter
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Phase 1 — start + end keyframes side by side. Both feed Kling
           (start_image / image_tail) so it interpolates between them. */}

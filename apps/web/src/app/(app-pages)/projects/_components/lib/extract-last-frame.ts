@@ -56,42 +56,132 @@ export async function extractLastFrameAsDataUrl(
       throw new Error('Durée vidéo introuvable.');
     }
 
-    const seekTo = Math.max(0, video.duration - endOffset);
-    await seekVideo(video, seekTo);
-
-    const sourceW = video.videoWidth;
-    const sourceH = video.videoHeight;
-    if (!sourceW || !sourceH) {
-      throw new Error('Dimensions vidéo introuvables.');
+    // Walk backward from the end until we find a non-black frame. Some
+    // encoders pad the tail with empty frames or fail to decode the very
+    // last sample within the seek-precision window — taking the first
+    // non-black frame from a small ladder is more reliable than trusting
+    // a single offset.
+    const offsets = [endOffset, 0.2, 0.5, 1.0, 1.5];
+    for (let i = 0; i < offsets.length; i++) {
+      const o = offsets[i];
+      const seekTo = Math.max(0, video.duration - o);
+      await seekVideo(video, seekTo);
+      await waitForFrameReady(video);
+      const canvas = drawVideoToCanvas(video, { maxDimension });
+      if (!isCanvasMostlyBlack(canvas)) {
+        return canvasToDataUrl(canvas, quality);
+      }
     }
-
-    const longest = Math.max(sourceW, sourceH);
-    const scale = longest > maxDimension ? maxDimension / longest : 1;
-    const width = Math.round(sourceW * scale);
-    const height = Math.round(sourceH * scale);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D indisponible.');
-    ctx.drawImage(video, 0, 0, width, height);
-
-    try {
-      return canvas.toDataURL('image/jpeg', quality);
-    } catch (err) {
-      // SecurityError = canvas tainted by a non-CORS video. The user URL
-      // doesn't permit cross-origin reads.
-      throw new Error(
-        `Lecture interdite par CORS sur cette vidéo. ${
-          err instanceof Error ? err.message : ''
-        }`.trim(),
-      );
-    }
+    // All retries returned black — surface a clear error so the UI can
+    // route the user to the manual picker instead of importing a void frame.
+    throw new Error(
+      'Impossible d\'extraire une frame visible (toutes les tentatives sont noires). Utilise « Choisir une frame » pour sélectionner manuellement.',
+    );
   } finally {
     video.removeAttribute('src');
     video.load();
   }
+}
+
+/**
+ * Rasterise the current frame of a loaded HTMLVideoElement to a JPEG data URL.
+ * Used both by `extractLastFrameAsDataUrl` (auto-extract) and the frame
+ * picker dialog (manual scrub). The frame picker is responsible for
+ * settling the video to the desired time before calling this — the
+ * native <video controls> + user click already gives us a stable frame.
+ */
+export function captureFrameFromVideoElement(
+  video: HTMLVideoElement,
+  opts: { quality?: number; maxDimension?: number } = {},
+): string {
+  const canvas = drawVideoToCanvas(video, opts);
+  return canvasToDataUrl(canvas, opts.quality ?? 0.9);
+}
+
+function drawVideoToCanvas(
+  video: HTMLVideoElement,
+  opts: { maxDimension?: number } = {},
+): HTMLCanvasElement {
+  const sourceW = video.videoWidth;
+  const sourceH = video.videoHeight;
+  if (!sourceW || !sourceH) {
+    throw new Error('Dimensions vidéo introuvables.');
+  }
+  const maxDimension = opts.maxDimension ?? 1024;
+  const longest = Math.max(sourceW, sourceH);
+  const scale = longest > maxDimension ? maxDimension / longest : 1;
+  const width = Math.round(sourceW * scale);
+  const height = Math.round(sourceH * scale);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D indisponible.');
+  ctx.drawImage(video, 0, 0, width, height);
+  return canvas;
+}
+
+function canvasToDataUrl(canvas: HTMLCanvasElement, quality: number): string {
+  try {
+    return canvas.toDataURL('image/jpeg', quality);
+  } catch (err) {
+    // SecurityError = canvas tainted by a non-CORS video.
+    throw new Error(
+      `Lecture interdite par CORS sur cette vidéo. ${
+        err instanceof Error ? err.message : ''
+      }`.trim(),
+    );
+  }
+}
+
+/**
+ * Heuristic: returns true when nearly every sampled pixel is near-black.
+ * We sample a 12×12 grid (144 points) which is way cheaper than reading
+ * the full pixel buffer and good enough to distinguish "truly empty
+ * frame" from "dark scene with detail".
+ */
+function isCanvasMostlyBlack(canvas: HTMLCanvasElement): boolean {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  const w = canvas.width;
+  const h = canvas.height;
+  if (!w || !h) return true;
+  const samplesPerSide = 12;
+  const blackThreshold = 16; // RGB channel value 0-255
+  let blackCount = 0;
+  let total = 0;
+  for (let i = 1; i <= samplesPerSide; i++) {
+    for (let j = 1; j <= samplesPerSide; j++) {
+      const x = Math.floor((w * i) / (samplesPerSide + 1));
+      const y = Math.floor((h * j) / (samplesPerSide + 1));
+      const [r, g, b] = ctx.getImageData(x, y, 1, 1).data;
+      total += 1;
+      if (r < blackThreshold && g < blackThreshold && b < blackThreshold) {
+        blackCount += 1;
+      }
+    }
+  }
+  return blackCount / total > 0.95;
+}
+
+/**
+ * Wait until the video has actually rendered the seeked frame to the
+ * compositor. `seeked` fires when seeking finishes but the GPU may not
+ * have painted the new frame yet, which is why naive captures come back
+ * black. requestVideoFrameCallback is the right hook on Chromium/Safari;
+ * everywhere else we fall back to two RAFs (one to flush, one to paint).
+ */
+function waitForFrameReady(video: HTMLVideoElement): Promise<void> {
+  return new Promise((resolve) => {
+    // biome-ignore lint/suspicious/noExplicitAny: rVFC not in lib.dom yet
+    const v = video as any;
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      v.requestVideoFrameCallback(() => resolve());
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
 }
 
 function waitForLoadedMetadata(video: HTMLVideoElement): Promise<void> {

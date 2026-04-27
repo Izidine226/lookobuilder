@@ -408,6 +408,128 @@ export const enrichSceneAction = authActionClient
   });
 
 // ---------------------------------------------------------------------------
+// Adapt scene with user prompt — free-form rewrite. The user types what
+// they want changed ("rends Marie plus hésitante", "raccourcis le dialogue
+// pour tenir en 5s", "commence par une question"...) and the LLM rewrites
+// action+dialogue accordingly, preserving the cast and the canonical events.
+// ---------------------------------------------------------------------------
+
+export const adaptSceneAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      action: z.string(),
+      dialogue: z.string(),
+      /** What the user wants the rewrite to do. */
+      prompt: z.string().min(1),
+      styleId: z.string(),
+      /** Optional id of the previous scene. When provided, its action +
+       *  dialogue + camera plan are loaded server-side and fed as context
+       *  so the rewrite can pick up the "vibe" / narrative thread. */
+      previousSceneId: z.string().uuid().optional(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+
+    const style = stylePresetById(parsedInput.styleId);
+    const ai = new GoogleGenAI({ apiKey });
+
+    // Pull the previous scene as context if the caller provided its id.
+    // We deliberately load it server-side rather than trusting the client
+    // to forward it — saves a round trip and avoids stale data.
+    let previousContext = '';
+    if (parsedInput.previousSceneId) {
+      const supabase = await createSupabaseClient();
+      const { data: prevRow } = await supabase
+        .from('scenes')
+        // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
+        .select('action, dialogue, action_plan' as any)
+        .eq('id', parsedInput.previousSceneId)
+        .maybeSingle();
+      // biome-ignore lint/suspicious/noExplicitAny: untyped row
+      const prev = prevRow as any;
+      if (prev) {
+        previousContext = [
+          '=== SCÈNE PRÉCÉDENTE (contexte, ne pas la réécrire) ===',
+          'Action :',
+          String(prev.action ?? '(vide)'),
+          '',
+          'Dialogue :',
+          String(prev.dialogue ?? '(vide)'),
+          prev.action_plan ? `\nPlan caméra :\n${prev.action_plan}` : '',
+          '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
+    }
+
+    const systemInstruction = [
+      'Tu es script-doctor. Tu reçois l\'action + le dialogue d\'une scène et une INSTRUCTION de l\'utilisateur. Tu RÉÉCRIS la scène pour appliquer cette instruction.',
+      '',
+      '=== Règles ===',
+      '  • L\'instruction utilisateur prime — elle décrit ce qui doit changer.',
+      '  • Si la scène précédente est fournie en contexte, tu peux t\'en servir pour assurer la continuité narrative et le « vibe » (ton, rythme, rappel d\'événements). Tu NE RÉÉCRIS PAS la scène précédente — elle est juste là comme référence.',
+      '  • Tu PRÉSERVES les personnages présents dans la scène courante (n\'introduis aucun personnage absent).',
+      '  • Tu ne brises pas la cohérence : si le décor / le moment ne sont pas remis en cause par l\'instruction, garde-les.',
+      '  • Tu peux raccourcir, étendre, reformuler, modifier l\'ordre — selon ce que demande l\'instruction.',
+      '  • Format dialogue strict : "Nom — réplique", une par ligne, sans didascalies.',
+      '',
+      style && style.id !== 'natural'
+        ? `Style à respecter dans le ton et le rythme :\n${style.prompt}`
+        : 'Ton naturel, conversationnel.',
+      '',
+      'Retourne un objet JSON avec deux champs : "action" (le bloc d\'action réécrit) et "dialogue" (les répliques réécrites).',
+    ].join('\n');
+
+    const userMessage = [
+      '=== INSTRUCTION ===',
+      parsedInput.prompt,
+      '',
+      previousContext,
+      '=== SCÈNE COURANTE (à réécrire) ===',
+      'Action :',
+      parsedInput.action || '(vide)',
+      '',
+      'Dialogue :',
+      parsedInput.dialogue || '(vide)',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: MODEL,
+        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        config: {
+          systemInstruction,
+          temperature: 0.3,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              action: { type: Type.STRING },
+              dialogue: { type: Type.STRING },
+            },
+            required: ['action', 'dialogue'],
+          },
+        },
+      });
+      const text = response.text;
+      if (!text) throw new Error('Réponse vide.');
+      const parsed = JSON.parse(text) as { action: string; dialogue: string };
+      return parsed;
+    } catch (err) {
+      throw new Error(
+        `Adaptation échouée : ${err instanceof Error ? err.message : 'erreur'}`,
+      );
+    }
+  });
+
+
+// ---------------------------------------------------------------------------
 // Move scene — swap with the immediate sibling above ("up") or below ("down")
 // in the same episode. Used by the sidebar reorder buttons.
 // ---------------------------------------------------------------------------
