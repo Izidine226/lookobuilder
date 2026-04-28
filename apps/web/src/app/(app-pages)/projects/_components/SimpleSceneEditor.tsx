@@ -259,9 +259,46 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
 
   const [adaptPrompt, setAdaptPrompt] = useState('');
   const [adaptOpen, setAdaptOpen] = useState(false);
+  /** Optional structured "mise en situation" picked from cast — converts to
+   *  a prefix injected ahead of the free-form instruction. Lets the user set
+   *  the framing without typing it (and avoids @-typos since selections come
+   *  straight from the project cast). */
+  const [stagingFraming, setStagingFraming] = useState<string[]>([]);
+  const [stagingFirstSpeaker, setStagingFirstSpeaker] = useState<string | null>(
+    null,
+  );
+  /** When set, the user is reviewing an LLM proposal in the panel. They can
+   *  still edit each field before clicking Appliquer (commit) or Annuler
+   *  (discard). Keeping this transparent so the user sees + tweaks before
+   *  the rewrite touches their canonical action / dialogue / plan. */
+  const [adaptProposal, setAdaptProposal] = useState<{
+    action: string;
+    dialogue: string;
+    actionPlan: string;
+  } | null>(null);
+
+  /** Compose the final prompt sent to the LLM: structured staging prefix
+   *  (when any) + free-form user instruction. */
+  const composeAdaptPrompt = (): string => {
+    const parts: string[] = [];
+    if (stagingFraming.length > 0) {
+      parts.push(
+        `Cadré(s) au démarrage : ${stagingFraming.map((n) => `@${n}`).join(', ')}.`,
+      );
+    }
+    if (stagingFirstSpeaker) {
+      parts.push(
+        `Premier à parler/réagir : @${stagingFirstSpeaker}.`,
+      );
+    }
+    if (adaptPrompt.trim()) parts.push(adaptPrompt.trim());
+    return parts.join(' ');
+  };
+
   const runAdapt = async () => {
-    if (!adaptPrompt.trim()) {
-      toast.error('Tape une instruction d\'abord.');
+    const finalPrompt = composeAdaptPrompt();
+    if (!finalPrompt.trim()) {
+      toast.error('Tape une instruction ou choisis une mise en situation.');
       return;
     }
     if (!action.trim() && !dialogue.trim()) {
@@ -270,11 +307,14 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     }
     setIsAdapting(true);
     try {
+      const cast = view.characters.map((c) => c.name);
       const res = await adaptSceneAction({
         sceneId: view.scene.id,
         action,
         dialogue,
-        prompt: adaptPrompt,
+        actionPlan,
+        cast,
+        prompt: finalPrompt,
         styleId: view.projectStyle,
         previousSceneId: prevScene?.id,
       });
@@ -283,17 +323,40 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
         return;
       }
       if (res?.data) {
-        setAction(res.data.action);
-        setDialogue(res.data.dialogue);
-        setAdaptOpen(false);
-        setAdaptPrompt('');
-        toast.success('Scène adaptée');
+        setAdaptProposal({
+          action: res.data.action,
+          dialogue: res.data.dialogue,
+          actionPlan: res.data.actionPlan,
+        });
+        toast.success('Proposition prête — relis et clique Appliquer.');
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Échec');
     } finally {
       setIsAdapting(false);
     }
+  };
+
+  const applyAdaptProposal = async () => {
+    if (!adaptProposal) return;
+    setAction(adaptProposal.action);
+    setDialogue(adaptProposal.dialogue);
+    setActionPlan(adaptProposal.actionPlan);
+    try {
+      await updateSceneAction({
+        id: view.scene.id,
+        projectId: view.projectId,
+        action: adaptProposal.action,
+        dialogue: adaptProposal.dialogue,
+        actionPlan: adaptProposal.actionPlan,
+      });
+    } catch {
+      // Non-fatal — values are in state and will persist on next blur.
+    }
+    setAdaptProposal(null);
+    setAdaptOpen(false);
+    setAdaptPrompt('');
+    toast.success('Scène adaptée (action + dialogue + plan)');
   };
 
   const sequence = async () => {
@@ -430,7 +493,293 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
         </Button>
       </header>
 
-      <div className="grid gap-4 md:grid-cols-[1fr_1fr_280px]">
+      {/* Adapter trigger — placed before action / dialogue cards because it's
+          the action that re-orchestrates everything below. The actual panel
+          is rendered further down (just under the AI helpers row) so the
+          page doesn't jump on toggle. */}
+      <div className="mt-2 flex items-center gap-2">
+        <Button
+          type="button"
+          variant={adaptOpen ? 'default' : 'outline'}
+          onClick={() => setAdaptOpen((v) => !v)}
+          disabled={isEnriching || isSequencing || isAdapting}
+          title="Réécrit action + dialogue + plan caméra de façon cohérente, à partir d'une mise en situation et d'une instruction libre."
+        >
+          {isAdapting ? (
+            <Spinner className="mr-1 size-4" />
+          ) : (
+            <Wand2 className="mr-1 size-4" />
+          )}
+          Adapter avec un prompt
+          {(stagingFraming.length > 0 || stagingFirstSpeaker || adaptPrompt.trim()) && (
+            <span className="ml-1.5 rounded bg-primary-foreground/20 px-1 text-[10px]">
+              actif
+            </span>
+          )}
+        </Button>
+      </div>
+      {adaptOpen && (
+        <div className="rounded-md border bg-muted/10 p-3" data-adapt-panel>
+          {/* Mini-résumé de la scène précédente — info minimale : qui a
+              parlé en dernier. La vidéo peut diverger du script, donc on
+              n'infère pas qui doit cadrer / relancer ; c'est à l'utilisateur
+              de le préciser via la mise en situation ci-dessous. */}
+          {prevScene?.lastSpeaker && (
+            <div className="mb-3 rounded-md border border-primary/30 bg-primary/5 p-2 text-[11px]">
+              <span className="text-muted-foreground">
+                Scène précédente — dernier à parler :{' '}
+              </span>
+              <strong>@{prevScene.lastSpeaker}</strong>
+              {prevScene.lastLine && (
+                <span className="italic text-muted-foreground">
+                  {' '}— « {prevScene.lastLine} »
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Structured "mise en situation" FIRST — it sets the cadre +
+              first speaker that drive everything else (action, dialogue,
+              plan caméra). Selections become a prefix injected ahead of
+              the free-form prompt below. No @-typos: choices come from the
+              project cast directly. */}
+          {view.characters.length > 0 && (
+            <div className="rounded-md border bg-background/60 p-2">
+              <p className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+                Mise en situation (optionnelle)
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    Cadré(s) au démarrage
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {view.characters.map((c) => {
+                      const active = stagingFraming.includes(c.name);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() =>
+                            setStagingFraming((prev) =>
+                              active
+                                ? prev.filter((n) => n !== c.name)
+                                : [...prev, c.name],
+                            )
+                          }
+                          className={cn(
+                            'rounded border px-2 py-0.5 text-[11px] transition',
+                            active
+                              ? 'border-primary bg-primary/15 text-primary'
+                              : 'border-border bg-background hover:bg-muted/30',
+                          )}
+                        >
+                          @{c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    Premier à parler / réagir
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setStagingFirstSpeaker(null)}
+                      className={cn(
+                        'rounded border px-2 py-0.5 text-[11px] transition',
+                        stagingFirstSpeaker === null
+                          ? 'border-primary bg-primary/15 text-primary'
+                          : 'border-border bg-background hover:bg-muted/30',
+                      )}
+                    >
+                      —
+                    </button>
+                    {view.characters.map((c) => {
+                      const active = stagingFirstSpeaker === c.name;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() =>
+                            setStagingFirstSpeaker(active ? null : c.name)
+                          }
+                          className={cn(
+                            'rounded border px-2 py-0.5 text-[11px] transition',
+                            active
+                              ? 'border-primary bg-primary/15 text-primary'
+                              : 'border-border bg-background hover:bg-muted/30',
+                          )}
+                        >
+                          @{c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <Label htmlFor="adapt-prompt" className="mt-3 block text-xs">
+            Instruction pour adapter la scène
+            {prevScene && (
+              <span className="ml-1.5 rounded bg-primary/15 px-1 py-0.5 text-[10px] uppercase tracking-wide text-primary">
+                contexte : scène précédente
+              </span>
+            )}
+          </Label>
+          {prevScene && (
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              En cas d'incohérence avec la scène précédente, n'hésite pas à
+              préciser qui est cadré, qui parle en premier, et l'attitude
+              attendue (utilise <code>@</code> pour mentionner un personnage).
+            </p>
+          )}
+          <MentionTextarea
+            id="adapt-prompt"
+            value={adaptPrompt}
+            onChange={setAdaptPrompt}
+            options={mentionOptions}
+            placeholder={
+              prevScene
+                ? 'Ex : "enchaîne sur la fin de la scène précédente", "garde la même tension mais déplace l\'action sur @Marie", "ajoute une réplique d\'ouverture qui répond à @Paul"…'
+                : 'Ex : "rends @Marie plus hésitante", "raccourcis le dialogue à 5s", "commence par une question"…'
+            }
+            rows={3}
+            className="mt-1 text-sm"
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void runAdapt();
+              }
+            }}
+          />
+          <div className="mt-2 flex items-center justify-end gap-2">
+            <span className="mr-auto text-[10px] text-muted-foreground">
+              ⌘/Ctrl + Entrée pour lancer
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setAdaptOpen(false);
+                setAdaptPrompt('');
+                setAdaptProposal(null);
+                setStagingFraming([]);
+                setStagingFirstSpeaker(null);
+              }}
+              disabled={isAdapting}
+            >
+              Fermer
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={runAdapt}
+              disabled={
+                isAdapting ||
+                (!adaptPrompt.trim() &&
+                  stagingFraming.length === 0 &&
+                  !stagingFirstSpeaker)
+              }
+            >
+              {isAdapting ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <Wand2 className="mr-1 size-3.5" />
+              )}
+              {adaptProposal ? 'Régénérer' : 'Adapter'}
+            </Button>
+          </div>
+
+          {adaptProposal && (
+            <div className="mt-3 space-y-3 rounded-md border border-primary/30 bg-primary/5 p-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-primary">
+                  Proposition de l'IA — relis et modifie avant d'appliquer
+                </p>
+                <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                  pas encore appliquée
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="proposal-action" className="text-[11px]">
+                  Action proposée
+                </Label>
+                <MentionTextarea
+                  id="proposal-action"
+                  value={adaptProposal.action}
+                  onChange={(v) =>
+                    setAdaptProposal((p) => (p ? { ...p, action: v } : p))
+                  }
+                  options={mentionOptions}
+                  rows={4}
+                  className="text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="proposal-dialogue" className="text-[11px]">
+                  Dialogue proposé
+                </Label>
+                <MentionTextarea
+                  id="proposal-dialogue"
+                  value={adaptProposal.dialogue}
+                  onChange={(v) =>
+                    setAdaptProposal((p) => (p ? { ...p, dialogue: v } : p))
+                  }
+                  options={mentionOptions}
+                  rows={4}
+                  className="font-mono text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="proposal-action-plan" className="text-[11px]">
+                  Plan d'action proposé
+                </Label>
+                <MentionTextarea
+                  id="proposal-action-plan"
+                  value={adaptProposal.actionPlan}
+                  onChange={(v) =>
+                    setAdaptProposal((p) => (p ? { ...p, actionPlan: v } : p))
+                  }
+                  options={mentionOptions}
+                  rows={3}
+                  className="text-xs"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setAdaptProposal(null)}
+                  disabled={isAdapting}
+                >
+                  Rejeter la proposition
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={applyAdaptProposal}
+                  disabled={isAdapting}
+                >
+                  Appliquer
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="mt-3 grid gap-4 md:grid-cols-[1fr_1fr_280px]">
         {/* Action */}
         <Card>
           <CardHeader className="pb-3">
@@ -573,87 +922,12 @@ Paul lève les yeux de son livre."
           )}
           Mode réalisateur (découper en plans)
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => setAdaptOpen((v) => !v)}
-          disabled={isEnriching || isSequencing || isAdapting}
-          title="Réécrit l'action et le dialogue selon une instruction libre"
-        >
-          {isAdapting ? (
-            <Spinner className="mr-1 size-4" />
-          ) : (
-            <Wand2 className="mr-1 size-4" />
-          )}
-          Adapter avec un prompt
-        </Button>
         {style.tagline && !adaptOpen && (
           <span className="ml-auto text-[11px] text-muted-foreground">
             {style.tagline}
           </span>
         )}
       </div>
-
-      {adaptOpen && (
-        <div className="mt-2 rounded-md border bg-muted/10 p-3">
-          <Label htmlFor="adapt-prompt" className="text-xs">
-            Instruction pour adapter la scène
-            {prevScene && (
-              <span className="ml-1.5 rounded bg-primary/15 px-1 py-0.5 text-[10px] uppercase tracking-wide text-primary">
-                contexte : scène précédente
-              </span>
-            )}
-          </Label>
-          <Textarea
-            id="adapt-prompt"
-            value={adaptPrompt}
-            onChange={(e) => setAdaptPrompt(e.target.value)}
-            placeholder={
-              prevScene
-                ? 'Ex : "enchaîne sur la fin de la scène précédente", "garde la même tension mais déplace l\'action sur Marie", "ajoute une réplique d\'ouverture qui répond à Paul"…'
-                : 'Ex : "rends Marie plus hésitante", "raccourcis le dialogue à 5s", "commence par une question"…'
-            }
-            rows={3}
-            className="mt-1 text-sm"
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void runAdapt();
-              }
-            }}
-          />
-          <div className="mt-2 flex items-center justify-end gap-2">
-            <span className="mr-auto text-[10px] text-muted-foreground">
-              ⌘/Ctrl + Entrée pour lancer
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setAdaptOpen(false);
-                setAdaptPrompt('');
-              }}
-              disabled={isAdapting}
-            >
-              Annuler
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={runAdapt}
-              disabled={isAdapting || !adaptPrompt.trim()}
-            >
-              {isAdapting ? (
-                <Spinner className="mr-1 size-3.5" />
-              ) : (
-                <Wand2 className="mr-1 size-3.5" />
-              )}
-              Adapter
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* Phase 1 — start + end keyframes side by side. Both feed Kling
           (start_image / image_tail) so it interpolates between them. */}
@@ -670,6 +944,7 @@ Paul lève les yeux de son livre."
             view.locations,
           )}
           previousVideoUrl={prevScene?.videoUrl ?? null}
+          mentionOptions={mentionOptions}
         />
         <SceneImagePanel
           sceneId={view.scene.id}
@@ -682,6 +957,7 @@ Paul lève les yeux de son livre."
             view.characters,
             view.locations,
           )}
+          mentionOptions={mentionOptions}
         />
       </div>
 

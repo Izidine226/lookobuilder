@@ -167,6 +167,34 @@ export function compileSceneToOmni(
     ? expandShotTags(replaceNames(input.actionPlan.trim()))
     : '';
 
+  // Detect @-prefixed mentions that didn't bind to any element_N slot.
+  // This catches LLM hallucinations / typos ("@Marrie", "@Sophie" when no
+  // such character exists) so the UI can warn the user before they burn
+  // a Kling credit on text Kling won't be able to ground visually.
+  const knownNamesLower = new Set(
+    input.characters.map((c) => c.name.trim().toLowerCase()).filter(Boolean),
+  );
+  const sourceTexts = [
+    input.action,
+    input.actionPlan ?? '',
+    input.dialogue,
+  ].join('\n');
+  // Match @Word (Unicode letters / digits / hyphen, supports compound names).
+  const mentionRegex = /@([\p{L}][\p{L}\p{N}_'\-]*(?:\s+[\p{L}][\p{L}\p{N}_'\-]*)?)/giu;
+  const unresolved = new Set<string>();
+  for (const m of sourceTexts.matchAll(mentionRegex)) {
+    const raw = m[1].trim();
+    if (!raw) continue;
+    if (!knownNamesLower.has(raw.toLowerCase())) {
+      unresolved.add(raw);
+    }
+  }
+  for (const name of unresolved) {
+    warnings.push(
+      `@${name} ne correspond à aucun personnage du projet — vérifie l'orthographe ou ajoute-le à la bibliothèque.`,
+    );
+  }
+
   // 4. Assemble the prompt. Format kept simple : a header (style + element
   //    legend), then the action block, then the dialogue block, then the
   //    list of references at the bottom for the operator's convenience.

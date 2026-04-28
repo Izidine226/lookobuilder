@@ -20,6 +20,7 @@ import {
   type VideoProviderId,
 } from '@/app/(app-pages)/storyboards/_domain/ai-registry';
 import { compileSceneToOmni } from '@/app/(app-pages)/projects/_domain/omni-compiler';
+import { translateToEnglish } from '@/app/(app-pages)/projects/_domain/translate-to-english';
 import { NanoBananaSceneImageGenerator } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator';
 import type {
   SceneImageGenerator,
@@ -28,6 +29,12 @@ import type {
 import { stylePresetById } from '@/app/(app-pages)/projects/_domain/style-presets';
 
 const MODEL = 'gemini-2.5-flash';
+/** Heavier model reserved for tasks where Flash is too lazy to follow
+ *  nuanced instructions — currently the cross-zone scene rewrite (action +
+ *  dialogue + camera plan together). Pro reasons through conflicting
+ *  constraints (continuity rule vs explicit user instruction) instead of
+ *  taking the shortcut of inverting the input. */
+const MODEL_REASONING = 'gemini-2.5-pro';
 
 // ---------------------------------------------------------------------------
 // Scene loader (used by /projects/[id]/scenes/[sceneId])
@@ -97,6 +104,13 @@ export interface EpisodeSceneRef {
   videoUrl: string | null;
   /** True when Phase 2 has produced a video for this scene. */
   hasVideo: boolean;
+  /** Last spoken line, parsed from the scene's dialogue. Lets the next
+   *  scene's editor surface "who must answer / relaunch" without a fetch. */
+  lastSpeaker: string | null;
+  lastLine: string | null;
+  /** Compact camera-plan snippet (one line). Shown in the next scene's
+   *  Adapter panel so the user sees what the AI uses as continuity context. */
+  actionPlanShort: string | null;
 }
 
 export interface SceneEditView {
@@ -141,6 +155,47 @@ const FRAME_COLS = {
     error: 'end_image_error',
   },
 } as const;
+
+/**
+ * Rough token estimate for prompt-budget monitoring. Uses the GPT/Gemini
+ * heuristic of ~4 chars per token for English — accurate enough to flag
+ * an over-budget Kling prompt (best-practice ceiling = 500 tokens).
+ */
+function estimateTokenCount(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 4);
+}
+
+/**
+ * Parse the LAST `Speaker — line` row out of a free-form dialogue blob.
+ * Tolerant to em-dash (—), en-dash (–), hyphen (-), or "—" written as `--`.
+ * Returns nulls when the dialogue is empty or unparseable.
+ */
+function parseLastDialogueLine(dialogue: string): {
+  speaker: string | null;
+  line: string | null;
+} {
+  if (!dialogue.trim()) return { speaker: null, line: null };
+  const lines = dialogue
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^(?<speaker>[^—–\-]+?)\s*[—–\-]+\s*(?<line>.+)$/);
+    if (m?.groups) {
+      return {
+        speaker: m.groups.speaker.trim(),
+        line: m.groups.line.trim(),
+      };
+    }
+  }
+  // Fallback: if no "Name — line" structure, return the last non-empty line
+  // as the "line" with no speaker attribution.
+  return {
+    speaker: null,
+    line: lines[lines.length - 1] ?? null,
+  };
+}
 
 // biome-ignore lint/suspicious/noExplicitAny: untyped jsonb
 function readVariants(raw: any): SceneImageVariant[] {
@@ -210,7 +265,7 @@ export async function getSceneEditView(
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url + order_index pending sync
       .select(
-        'id, title, created_at, start_image_url, video_url, order_index' as any,
+        'id, title, created_at, start_image_url, video_url, order_index, dialogue, action_plan' as any,
       )
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
       .eq('episode_id' as any, row.episode_id)
@@ -221,14 +276,28 @@ export async function getSceneEditView(
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
   const episodeScenes: EpisodeSceneRef[] = ((episodeScenesRes?.data ?? []) as any[]).map(
-    (s, i) => ({
-      id: s.id as string,
-      title: (s.title as string) ?? `Scène ${i + 1}`,
-      order: i + 1,
-      imageUrl: (s.start_image_url as string | null | undefined) ?? null,
-      videoUrl: (s.video_url as string | null | undefined) ?? null,
-      hasVideo: Boolean(s.video_url),
-    }),
+    (s, i) => {
+      const lastDialogue = parseLastDialogueLine(
+        typeof s.dialogue === 'string' ? s.dialogue : '',
+      );
+      const planRaw = typeof s.action_plan === 'string' ? s.action_plan.trim() : '';
+      // Compact: keep at most the first sentence (or 140 chars), useful as
+      // an at-a-glance "where the camera was" summary.
+      const planShort = planRaw
+        ? planRaw.split(/(?<=[.!?])\s+/)[0].slice(0, 140)
+        : null;
+      return {
+        id: s.id as string,
+        title: (s.title as string) ?? `Scène ${i + 1}`,
+        order: i + 1,
+        imageUrl: (s.start_image_url as string | null | undefined) ?? null,
+        videoUrl: (s.video_url as string | null | undefined) ?? null,
+        hasVideo: Boolean(s.video_url),
+        lastSpeaker: lastDialogue.speaker,
+        lastLine: lastDialogue.line,
+        actionPlanShort: planShort,
+      };
+    },
   );
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
@@ -414,6 +483,23 @@ export const enrichSceneAction = authActionClient
 // action+dialogue accordingly, preserving the cast and the canonical events.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Translate-to-English helper exposed as a server action — used by the
+// OmniPromptPanel preview so the user can see the EXACT prompt that will be
+// shipped to Nano Banana / Kling. Same translator the animate / generate
+// actions use; tags are preserved verbatim.
+// ---------------------------------------------------------------------------
+
+export const translatePromptAction = authActionClient
+  .schema(z.object({ text: z.string().min(1).max(20_000) }))
+  .action(async ({ parsedInput }) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    const ai = new GoogleGenAI({ apiKey });
+    const translated = await translateToEnglish(ai, parsedInput.text);
+    return { translated };
+  });
+
 export const adaptSceneAction = authActionClient
   .schema(
     z.object({
@@ -423,6 +509,11 @@ export const adaptSceneAction = authActionClient
       /** What the user wants the rewrite to do. */
       prompt: z.string().min(1),
       styleId: z.string(),
+      /** Current camera plan, fed in so the rewrite can keep it in sync. */
+      actionPlan: z.string().optional(),
+      /** Cast names exposed to the LLM so the camera-plan rewrite uses
+       *  @-mentions that resolve to real DB characters (avoids hallucinations). */
+      cast: z.array(z.string()).default([]),
       /** Optional id of the previous scene. When provided, its action +
        *  dialogue + camera plan are loaded server-side and fed as context
        *  so the rewrite can pick up the "vibe" / narrative thread. */
@@ -467,21 +558,35 @@ export const adaptSceneAction = authActionClient
     }
 
     const systemInstruction = [
-      'Tu es script-doctor. Tu reçois l\'action + le dialogue d\'une scène et une INSTRUCTION de l\'utilisateur. Tu RÉÉCRIS la scène pour appliquer cette instruction.',
+      'Tu es script-doctor + chef opérateur. Tu reçois l\'ACTION, le DIALOGUE et le PLAN CAMÉRA d\'une scène, plus une INSTRUCTION utilisateur. Tu RÉÉCRIS LES TROIS DE FAÇON COHÉRENTE.',
+      '',
+      '=== Principe directeur ===',
+      'Cohérence totale entre les trois zones. À chaque instant, on doit pouvoir dire sans ambiguïté qui est visible, qui parle, qui réagit, qui est en hors-champ. Les trois (action, dialogue, plan caméra) racontent la même réalité sous trois angles. Si l\'une est silencieuse sur un fait que les deux autres impliquent (qui est cadré, d\'où vient la voix, qui réagit), tu rends ce fait explicite dans la zone qui manque.',
+      '',
+      '=== Hiérarchie des sources (du plus prioritaire au moins) ===',
+      '  1) INSTRUCTION utilisateur (« Cadré au démarrage : @X », « Premier à parler : @Y », notes libres). C\'est la VÉRITÉ TERRAIN : elle reflète ce qui s\'est vraiment passé visuellement (la vidéo Kling peut avoir dérivé du script précédent, donc l\'utilisateur corrige ici).',
+      '  2) Scène précédente (contexte de continuité narrative). Sert de référence MAIS peut être contredite par l\'instruction si la vidéo a dérivé.',
+      '  3) Scène courante (ce que tu réécris). Tu peux y refondre librement.',
       '',
       '=== Règles ===',
-      '  • L\'instruction utilisateur prime — elle décrit ce qui doit changer.',
-      '  • Si la scène précédente est fournie en contexte, tu peux t\'en servir pour assurer la continuité narrative et le « vibe » (ton, rythme, rappel d\'événements). Tu NE RÉÉCRIS PAS la scène précédente — elle est juste là comme référence.',
-      '  • Tu PRÉSERVES les personnages présents dans la scène courante (n\'introduis aucun personnage absent).',
-      '  • Tu ne brises pas la cohérence : si le décor / le moment ne sont pas remis en cause par l\'instruction, garde-les.',
-      '  • Tu peux raccourcir, étendre, reformuler, modifier l\'ordre — selon ce que demande l\'instruction.',
-      '  • Format dialogue strict : "Nom — réplique", une par ligne, sans didascalies.',
+      '  • Quand l\'utilisateur désigne explicitement un cadré ou un premier locuteur, c\'est NON NÉGOCIABLE — la scène courante DÉMARRE sur ce sujet, point. Toute règle de continuité avec N-1 qui contredirait ce choix est ÉCRASÉE par l\'instruction utilisateur.',
+      '  • Si l\'instruction utilisateur fait que la scène courante DÉMARRE différemment du flux dialogique attendu après N-1, tu RÉÉCRIS le dialogue pour que ça fonctionne — même complètement. Tu n\'inverses PAS bêtement les répliques existantes : tu écris des LIGNES NEUVES qui tiennent debout dans l\'ordre demandé. La cohérence locale (intra-scène) prime sur la continuité parfaite avec N-1.',
+      '  • Sans instruction explicite contraire : la scène courante démarre en raccord avec la fin de N-1 (sujet cadré, alternance dialogique). Mais dès que l\'utilisateur précise autre chose, tu suis.',
+      '  • COUVERTURE du dialogue par le plan caméra : le plan doit couvrir TOUS les tours de parole. Quand le locuteur change, décris le cut/contre-champ correspondant (ou justifie un hors-champ explicite). Pas de réplique orpheline sans cadrage assigné.',
+      '  • Tu PRÉSERVES les personnages présents (n\'introduis aucun personnage absent).',
+      '  • Tu peux raccourcir, étendre, reformuler, RÉÉCRIRE des répliques. Quand la continuité exige un autre ordre, RÉÉCRIS le contenu pour qu\'il ait du sens à sa nouvelle position. Le dialogue doit se lire de façon cohérente du début à la fin, comme un échange réel.',
+      '  • Pas de psychologie superflue dans le plan caméra.',
+      '',
+      '=== Format de chaque champ ===',
+      '  • action : prose narrative en français (ce qu\'on voit à l\'écran).',
+      '  • dialogue : "Nom — réplique" par ligne. Pas de didascalies.',
+      '  • actionPlan : 1 à 2 phrases courtes décrivant le découpage caméra. Préfixe TOUJOURS les noms de personnages avec @ (ex. : @Marie, @Paul). Une touche d\'émotion par cadrage max. Pas de balises [GP], pas de markdown.',
       '',
       style && style.id !== 'natural'
         ? `Style à respecter dans le ton et le rythme :\n${style.prompt}`
         : 'Ton naturel, conversationnel.',
       '',
-      'Retourne un objet JSON avec deux champs : "action" (le bloc d\'action réécrit) et "dialogue" (les répliques réécrites).',
+      'Retourne un objet JSON avec trois champs : "action", "dialogue", "actionPlan".',
     ].join('\n');
 
     const userMessage = [
@@ -495,13 +600,28 @@ export const adaptSceneAction = authActionClient
       '',
       'Dialogue :',
       parsedInput.dialogue || '(vide)',
+      '',
+      'Plan caméra :',
+      parsedInput.actionPlan?.trim() || '(vide)',
+      '',
+      `Cast disponible : ${parsedInput.cast.join(', ') || '(aucun)'}`,
     ]
       .filter(Boolean)
       .join('\n');
 
+    console.log('\n=== [adaptSceneAction] REQUEST ===');
+    console.log('— sceneId:', parsedInput.sceneId);
+    console.log('— previousSceneId:', parsedInput.previousSceneId ?? '(none)');
+    console.log('— cast:', parsedInput.cast);
+    console.log('— SYSTEM INSTRUCTION:\n' + systemInstruction);
+    console.log('— USER MESSAGE:\n' + userMessage);
+
     try {
       const response = await ai.models.generateContent({
-        model: MODEL,
+        // Use the reasoning model: this rewrite must arbitrate between user
+        // instruction, continuity rules, and dialogue logic — Flash short-
+        // circuits to a lazy reorder.
+        model: MODEL_REASONING,
         contents: [{ role: 'user', parts: [{ text: userMessage }] }],
         config: {
           systemInstruction,
@@ -512,14 +632,26 @@ export const adaptSceneAction = authActionClient
             properties: {
               action: { type: Type.STRING },
               dialogue: { type: Type.STRING },
+              actionPlan: { type: Type.STRING },
             },
-            required: ['action', 'dialogue'],
+            required: ['action', 'dialogue', 'actionPlan'],
           },
         },
       });
       const text = response.text;
       if (!text) throw new Error('Réponse vide.');
-      const parsed = JSON.parse(text) as { action: string; dialogue: string };
+      const parsed = JSON.parse(text) as {
+        action: string;
+        dialogue: string;
+        actionPlan: string;
+      };
+      // Force @-prefix on cast names in the plan, in case the LLM forgot.
+      parsed.actionPlan = ensureAtMentions(parsed.actionPlan, parsedInput.cast);
+      console.log('\n=== [adaptSceneAction] RESPONSE ===');
+      console.log('— action:\n' + parsed.action);
+      console.log('— dialogue:\n' + parsed.dialogue);
+      console.log('— actionPlan:\n' + parsed.actionPlan);
+      console.log('=== [adaptSceneAction] END ===\n');
       return parsed;
     } catch (err) {
       throw new Error(
@@ -598,18 +730,21 @@ export const generateActionPlanAction = authActionClient
     }
 
     const systemInstruction = [
-      'Tu es chef opérateur. Tu reçois l\'action + le dialogue d\'une scène et tu écris UN PLAN D\'ACTION CAMÉRA — un texte court (1 à 4 phrases) qui décrit le découpage caméra entre l\'image de départ et l\'image d\'arrivée.',
+      'Tu es chef opérateur. Tu écris UN PLAN D\'ACTION CAMÉRA — un découpage très court (1 à 2 phrases max, idéalement une seule) qui décrit la séquence des cadrages entre l\'image de départ et l\'image d\'arrivée.',
       '',
       '=== Format ===',
-      '  • Texte libre, naturel, en français.',
-      '  • Décris le mouvement caméra et les sujets cadrés en séquence (ex. : « gros plan sur le portefeuille, puis remontée sur le visage de @Marie, contre-champ sur @Paul qui réagit »).',
+      '  • UNE phrase, deux maximum si la scène le justifie. Style direct, ramassé.',
+      '  • CADRAGES et MOUVEMENTS d\'abord. Une touche d\'émotion autorisée par cadrage (un adjectif, un regard, une attitude — PAS plus). Pas de phrases longues sur la psychologie.',
+      '  • Bon : « Gros plan sur @Marie, agacée. Contre-champ sur @Paul qui détourne le regard. Retour sur @Marie. »',
+      '  • Bon : « Travelling avant sur le portefeuille, puis remontée vers @Marie, le regard inquiet. »',
+      '  • Mauvais : « La caméra s\'attarde sur @Marie, son agacement palpable, tandis que… » (trop long, descriptions psychologiques qui s\'enchaînent).',
       '  • OBLIGATOIRE : préfixe TOUJOURS le nom des personnages avec @ (ex. : @Marie, @Paul). Jamais de nom nu. Le @ permet à l\'éditeur de lier chaque mention à la photo de référence du personnage — sans @, la cohérence visuelle est cassée.',
-      '  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose.',
+      '  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose ramassée.',
       '',
       '=== Règles ===',
       '  • Reste fidèle aux personnages présents et à l\'action décrite. N\'invente pas d\'événement.',
       '  • Si l\'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement.',
-      '  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t\'en pour assurer la continuité visuelle/narrative (ouvrir sur le bon sujet, enchaîner sans saut). Tu NE LA RÉÉCRIS PAS.',
+      '  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t\'en pour assurer la continuité visuelle (ouvrir sur le bon sujet). Tu NE LA RÉÉCRIS PAS.',
       '  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner, pas un texte à jeter.',
       '',
       style && style.id !== 'natural'
@@ -657,6 +792,11 @@ export const generateActionPlanAction = authActionClient
       const text = response.text;
       if (!text) throw new Error('Réponse vide.');
       const parsed = JSON.parse(text) as { actionPlan: string };
+      // Post-process: Gemini sometimes omits the @ prefix despite the
+      // explicit system rule. We force-prepend @ on every cast name
+      // appearance using Unicode-aware word boundaries (matches the same
+      // logic the Omni compiler uses downstream).
+      parsed.actionPlan = ensureAtMentions(parsed.actionPlan, parsedInput.cast);
       return parsed;
     } catch (err) {
       throw new Error(
@@ -664,6 +804,33 @@ export const generateActionPlanAction = authActionClient
       );
     }
   });
+
+/**
+ * Walk a free-text camera plan and prepend `@` to every bare cast-name
+ * occurrence. Already-prefixed mentions are left alone (the regex skips
+ * names already preceded by `@`). Cast list is processed longest-first
+ * to avoid mangling compound names ("Anna Maria" before "Anna").
+ */
+function ensureAtMentions(text: string, cast: string[]): string {
+  if (!text || cast.length === 0) return text;
+  const sorted = [...cast]
+    .filter((n) => n.trim().length > 0)
+    .sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const name of sorted) {
+    const safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // (?<![@\p{L}\p{N}_]) → not preceded by @ OR a letter/digit/underscore
+    // (?![\p{L}\p{N}_])   → not followed by a letter/digit/underscore
+    // The `u` flag enables Unicode property escapes so accented French
+    // names (Éliott, Hervé, Aïcha, Renée…) match correctly.
+    const re = new RegExp(
+      `(?<![@\\p{L}\\p{N}_])${safe}(?![\\p{L}\\p{N}_])`,
+      'giu',
+    );
+    out = out.replace(re, `@${name}`);
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Move scene — swap with the immediate sibling above ("up") or below ("down")
@@ -879,12 +1046,14 @@ export const generateSceneImagesAction = authActionClient
     const supabase = await createSupabaseClient();
     const cols = FRAME_COLS[parsedInput.frame];
 
-    // 1. Load scene + project context for the compiler.
+    // 1. Load scene + project context for the compiler. We pull action_plan
+    //    and dialogue too so the FIN frame can be enriched with the
+    //    expected camera-end + last-line emotional cue.
     const { data: row, error } = await supabase
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: per-frame hint cols
       .select(
-        `id, title, action, dialogue, ${cols.hint}, series_id,
+        `id, title, action, dialogue, action_plan, ${cols.hint}, series_id,
          series:series(style)` as any,
       )
       .eq('id', parsedInput.sceneId)
@@ -1001,23 +1170,70 @@ export const generateSceneImagesAction = authActionClient
         : (scene[cols.hint] ?? '');
 
     // Frame-orientation suffix: nudge Nano Banana toward the right instant.
-    const frameHint =
-      parsedInput.frame === 'start'
-        ? 'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.'
-        : 'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive.';
+    // Build the frame-orientation cue. For the END frame we enrich with
+    // the camera plan ending + the last spoken line, so Nano Banana
+    // captures the EXACT moment the scene closes on (not a generic
+    // "conclusion"). For the START frame, we focus on opening posture.
+    let frameHint: string;
+    if (parsedInput.frame === 'start') {
+      frameHint =
+        'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.';
+    } else {
+      const parts: string[] = [
+        'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive — ce que la caméra cadre à la dernière seconde avant la coupe.',
+      ];
+      const planTail = String(scene.action_plan ?? '').trim();
+      if (planTail) {
+        // The plan often ends with a "puis remonter sur @X" — that tail
+        // is the closing shot. We pass the WHOLE plan since Nano Banana
+        // can pick the relevant ending portion itself.
+        parts.push(`Plan caméra de la scène : ${planTail}`);
+      }
+      const lastDialogue = parseLastDialogueLine(
+        String(scene.dialogue ?? ''),
+      );
+      if (lastDialogue.speaker && lastDialogue.line) {
+        parts.push(
+          `Dernière réplique prononcée juste avant ce moment : ${lastDialogue.speaker} — « ${lastDialogue.line} ». Cadre l\'expression / la posture qui découle de cette réplique (réaction, après-coup).`,
+        );
+      } else if (lastDialogue.line) {
+        parts.push(
+          `Dernière réplique : « ${lastDialogue.line} ». Cadre la posture qui en découle.`,
+        );
+      }
+      frameHint = parts.join('\n');
+    }
     const hintWithFrame = effectiveHint
       ? `${frameHint}\n${effectiveHint}`
       : frameHint;
+
+    // Translate the Omni prompt + the frame hint into English. Nano Banana
+    // Pro produces noticeably tighter compositions on English cinematic
+    // prompts. The translator preserves Omni tags (<<<element_N>>>,
+    // <<<image_N>>>) and shot codes verbatim.
+    const apiKeyT = process.env.GEMINI_API_KEY;
+    if (!apiKeyT) throw new Error('GEMINI_API_KEY manquant.');
+    const translatorPhase1 = new GoogleGenAI({ apiKey: apiKeyT });
+    const [omniPromptEn, hintEn] = await Promise.all([
+      translateToEnglish(translatorPhase1, omni.prompt),
+      translateToEnglish(translatorPhase1, hintWithFrame),
+    ]);
+
+    console.log('\n=== [generateSceneImagesAction] OMNI (EN) ===');
+    console.log(omniPromptEn);
+    console.log('\n=== [generateSceneImagesAction] HINT (EN) ===');
+    console.log(hintEn);
+    console.log('=== [generateSceneImagesAction] END ===\n');
 
     let outputs;
     try {
       outputs = await Promise.all(
         Array.from({ length: parsedInput.count }, () =>
           sceneImageGenerator.generate({
-            prompt: omni.prompt,
+            prompt: omniPromptEn,
             references: usedRefs,
             aspectRatio: '9:16',
-            hint: hintWithFrame,
+            hint: hintEn,
           }),
         ),
       );
@@ -1081,7 +1297,7 @@ async function generateSceneImagesCore(
     .from('scenes')
     // biome-ignore lint/suspicious/noExplicitAny: per-frame hint col
     .select(
-      `id, action, dialogue, ${cols.hint}, series_id,
+      `id, action, dialogue, action_plan, ${cols.hint}, series_id,
        series:series(style)` as any,
     )
     .eq('id', sceneId)
@@ -1161,23 +1377,54 @@ async function generateSceneImagesCore(
 
   const persistedHint =
     typeof scene[cols.hint] === 'string' ? scene[cols.hint] : '';
-  const frameHint =
-    frame === 'start'
-      ? 'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.'
-      : 'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive.';
+  let frameHint: string;
+  if (frame === 'start') {
+    frameHint =
+      'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.';
+  } else {
+    const parts: string[] = [
+      'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive — ce que la caméra cadre à la dernière seconde avant la coupe.',
+    ];
+    const planTail = String(scene.action_plan ?? '').trim();
+    if (planTail) {
+      parts.push(`Plan caméra de la scène : ${planTail}`);
+    }
+    const lastDialogue = parseLastDialogueLine(String(scene.dialogue ?? ''));
+    if (lastDialogue.speaker && lastDialogue.line) {
+      parts.push(
+        `Dernière réplique prononcée juste avant ce moment : ${lastDialogue.speaker} — « ${lastDialogue.line} ». Cadre l\'expression / la posture qui découle de cette réplique.`,
+      );
+    } else if (lastDialogue.line) {
+      parts.push(
+        `Dernière réplique : « ${lastDialogue.line} ». Cadre la posture qui en découle.`,
+      );
+    }
+    frameHint = parts.join('\n');
+  }
   const hintWithFrame = persistedHint
     ? `${frameHint}\n${persistedHint}`
     : frameHint;
+
+  // Translate to English for Nano Banana — same rationale as the
+  // single-scene action above. Tags survive thanks to the translator's
+  // strict preservation rule.
+  const apiKeyB = process.env.GEMINI_API_KEY;
+  if (!apiKeyB) throw new Error('GEMINI_API_KEY manquant.');
+  const translatorBulk = new GoogleGenAI({ apiKey: apiKeyB });
+  const [omniPromptEn, hintEn] = await Promise.all([
+    translateToEnglish(translatorBulk, omni.prompt),
+    translateToEnglish(translatorBulk, hintWithFrame),
+  ]);
 
   let outputs;
   try {
     outputs = await Promise.all(
       Array.from({ length: count }, () =>
         sceneImageGenerator.generate({
-          prompt: omni.prompt,
+          prompt: omniPromptEn,
           references: usedRefs,
           aspectRatio: '9:16',
-          hint: hintWithFrame,
+          hint: hintEn,
         }),
       ),
     );
@@ -1512,17 +1759,56 @@ export const animateSceneAction = authActionClient
       style: stylePresetById(styleId) ?? null,
     });
 
-    // 3. Build the motion prompt. Kling-v3 with sound:on speaks dialogue
-    //    when lines are quoted with explicit lip-sync cues. We layer:
-    //      - camera plan (user-written): how to interpolate start→end
-    //      - action     : scene context (stripped of shot tags)
-    //      - audio      : per-turn dialogue timeline + lip-sync directive
-    const motionPrompt = await buildKlingPrompt({
-      action: omni.compiled.action,
-      actionPlan: omni.compiled.actionPlan,
-      dialogue: (scene.dialogue ?? '').trim(),
-      durationSeconds: parsedInput.durationSeconds ?? 5,
-    });
+    // 3. Translate the visual blocks (action + camera plan) into English
+    //    before composing the motion prompt. Kling-v3 follows English
+    //    cinematic instructions noticeably better than French. The
+    //    Tout est traduit en anglais : Cast / Style / Action / Camera plan /
+    //    Dialogue / References. On rajoute en queue une timeline par tour
+    //    de parole (en EN) pour aider Kling à pacer la parole + une directive
+    //    audio finale.
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    const translator = new GoogleGenAI({ apiKey });
+    const dialogueRawFr = (scene.dialogue ?? '').trim();
+    const [omniPromptEn, dialogueEn] = await Promise.all([
+      translateToEnglish(translator, omni.prompt),
+      dialogueRawFr ? translateToEnglish(translator, dialogueRawFr) : Promise.resolve(''),
+    ]);
+    const { buildDialogueTimeline, renderTimelinePrompt } = await import(
+      '@/app/(app-pages)/projects/_domain/dialogue-timeline'
+    );
+    const motionParts: string[] = [omniPromptEn];
+    if (dialogueEn) {
+      const timeline = buildDialogueTimeline(
+        dialogueEn,
+        parsedInput.durationSeconds ?? 5,
+      );
+      if (timeline) {
+        motionParts.push('', renderTimelinePrompt(timeline));
+        motionParts.push(
+          '',
+          'Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Minimal ambient between turns.',
+        );
+      } else {
+        motionParts.push('', 'Audio: ambient soundscape matching the scene mood.');
+      }
+    } else {
+      motionParts.push('', 'Audio: ambient soundscape matching the scene mood.');
+    }
+    const motionPrompt = motionParts.join('\n');
+
+    const tokens = estimateTokenCount(motionPrompt);
+    console.log('\n=== [animateSceneAction] OMNI (EN) ===');
+    console.log(omniPromptEn);
+    console.log('\n=== [animateSceneAction] KLING MOTION PROMPT ===');
+    console.log(motionPrompt);
+    console.log(`— estimated tokens: ${tokens}`);
+    if (tokens > 500) {
+      console.warn(
+        `⚠️  Kling prompt > 500 tokens (${tokens}). Best-practice ceiling exceeded — Kling may drop tail content.`,
+      );
+    }
+    console.log('=== [animateSceneAction] END ===\n');
 
     // 3. Mark scene as queued before the call. We persist the picked
     //    duration so the SRT/VTT subtitle generator can rebuild the
@@ -1656,6 +1942,12 @@ export const animateEpisodeAction = authActionClient
     const aspectRatio = parsedInput.aspectRatio ?? '9:16';
     const duration = parsedInput.durationSeconds ?? 10;
 
+    // Single Gemini client reused across the whole episode so we don't
+    // re-auth on every translation call.
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    const translator = new GoogleGenAI({ apiKey });
+
     const queue = [...scenes];
     const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
       while (queue.length > 0) {
@@ -1669,12 +1961,44 @@ export const animateEpisodeAction = authActionClient
             characters,
             style,
           });
-          const motionPrompt = await buildKlingPrompt({
-            action: omni.compiled.action,
-            actionPlan: omni.compiled.actionPlan,
-            dialogue: String(scene.dialogue ?? '').trim(),
-            durationSeconds: duration,
-          });
+          const dialogueRawFr = String(scene.dialogue ?? '').trim();
+          const [omniPromptEn, dialogueEn] = await Promise.all([
+            translateToEnglish(translator, omni.prompt),
+            dialogueRawFr
+              ? translateToEnglish(translator, dialogueRawFr)
+              : Promise.resolve(''),
+          ]);
+          const { buildDialogueTimeline, renderTimelinePrompt } = await import(
+            '@/app/(app-pages)/projects/_domain/dialogue-timeline'
+          );
+          const motionParts: string[] = [omniPromptEn];
+          if (dialogueEn) {
+            const timeline = buildDialogueTimeline(dialogueEn, duration);
+            if (timeline) {
+              motionParts.push('', renderTimelinePrompt(timeline));
+              motionParts.push(
+                '',
+                'Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Minimal ambient between turns.',
+              );
+            } else {
+              motionParts.push(
+                '',
+                'Audio: ambient soundscape matching the scene mood.',
+              );
+            }
+          } else {
+            motionParts.push(
+              '',
+              'Audio: ambient soundscape matching the scene mood.',
+            );
+          }
+          const motionPrompt = motionParts.join('\n');
+          const tokens = estimateTokenCount(motionPrompt);
+          if (tokens > 500) {
+            console.warn(
+              `⚠️  Bulk: Kling prompt > 500 tokens (${tokens}) for scene ${scene.id}.`,
+            );
+          }
           await updateSceneVideo(supabase, scene.id, {
             video_status: 'queued',
             video_provider: parsedInput.provider ?? null,

@@ -120,27 +120,40 @@ export function FramePickerDialog({
   }, [blobUrl]);
 
   // Wire video events → React state. The custom transport relies on these
-  // (and only these) for its display, so playback driven by either the
-  // controls below or keyboard / touch events stays in sync.
+  // (and only these) for its display. We depend on `blobUrl` so the effect
+  // re-runs once the <video> element actually mounts (blobUrl null →
+  // truthy = render); otherwise listeners attach to a not-yet-existing
+  // element and we miss the first `durationchange`, leaving the slider
+  // pinned at 0 / 0.
   useEffect(() => {
+    if (!blobUrl) return;
     const v = videoRef.current;
     if (!v) return;
     const onTime = () => setCurrentTime(v.currentTime);
     const onDuration = () =>
       setDuration(Number.isFinite(v.duration) ? v.duration : 0);
+    const onLoadedMetadata = () => {
+      // Some browsers fire durationchange BEFORE we attach — read it back
+      // explicitly on metadata-load to catch up.
+      if (Number.isFinite(v.duration)) setDuration(v.duration);
+    };
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
     v.addEventListener('timeupdate', onTime);
     v.addEventListener('durationchange', onDuration);
+    v.addEventListener('loadedmetadata', onLoadedMetadata);
     v.addEventListener('play', onPlay);
     v.addEventListener('pause', onPause);
+    // Sync immediately in case the events already fired before we mounted.
+    if (Number.isFinite(v.duration) && v.duration > 0) setDuration(v.duration);
     return () => {
       v.removeEventListener('timeupdate', onTime);
       v.removeEventListener('durationchange', onDuration);
+      v.removeEventListener('loadedmetadata', onLoadedMetadata);
       v.removeEventListener('play', onPlay);
       v.removeEventListener('pause', onPause);
     };
-  }, [videoUrl, open]);
+  }, [blobUrl, open]);
 
   const seek = useCallback(
     (t: number) => {
