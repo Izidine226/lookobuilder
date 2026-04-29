@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
-import { Textarea } from '@/components/ui/textarea';
 import {
   generateSceneImagesAction,
   importSceneImageAction,
@@ -14,13 +13,12 @@ import {
 } from '@/data/user/scenes';
 import { extractLastFrameAsDataUrl } from './lib/extract-last-frame';
 import { FramePickerDialog } from './FramePickerDialog';
+import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { resizeImageToDataUrl } from './lib/resize-image';
 import { cn } from '@/lib/utils';
 import {
   AlertCircle,
   Check,
-  ChevronDown,
-  ChevronUp,
   Film,
   Image as ImageIcon,
   RefreshCw,
@@ -48,6 +46,9 @@ interface SceneImagePanelProps {
    *  a "Reprendre depuis la fin" button extracts the last frame and sets
    *  it as the start image for visual continuity between scenes. */
   previousVideoUrl?: string | null;
+  /** Project catalog (characters + locations) for @-mention autocomplete
+   *  in the IA hint textarea. */
+  mentionOptions?: MentionOption[];
 }
 
 const FRAME_LABEL: Record<SceneFrame, { title: string; emptyHint: string }> = {
@@ -78,6 +79,7 @@ export function SceneImagePanel({
   initialImage,
   missingReferences = [],
   previousVideoUrl = null,
+  mentionOptions = [],
 }: SceneImagePanelProps) {
   const label = FRAME_LABEL[frame];
   const [isImportingPrev, setIsImportingPrev] = useState(false);
@@ -86,7 +88,6 @@ export function SceneImagePanel({
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
   const [hint, setHint] = useState(initialImage.hint ?? '');
-  const [hintOpen, setHintOpen] = useState((initialImage.hint ?? '').length > 0);
   const [isImporting, setIsImporting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const blocked = missingReferences.length > 0;
@@ -374,53 +375,42 @@ export function SceneImagePanel({
           </p>
         )}
 
-        {/* Hint IA — collapsible. Persisted on the scene; appended to the
-            Phase 1 prompt as 'Notes additionnelles'. Lets the user iterate
-            on the keyframe ('plus triste', 'lumière dorée', 'plan large')
-            without rewriting the canonical action / dialogue. */}
-        <div className="rounded-md border bg-muted/10">
-          <button
-            type="button"
-            onClick={() => setHintOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs"
+        {/* Prompt zone — toujours visible. Persistée sur la scène ;
+            ajoutée au prompt Nano Banana en plus du frame-orientation hint.
+            Permet d'itérer sur le rendu (« plus triste », « lumière dorée »,
+            « plan large ») sans toucher l'action / dialogue canoniques. */}
+        <div className="rounded-md border bg-muted/10 p-3">
+          <Label
+            htmlFor={`scene-image-hint-${frame}`}
+            className="flex items-center gap-1.5 text-xs"
           >
-            <span className="flex items-center gap-1.5 font-medium">
-              <Sparkles className="size-3 text-primary" />
-              Notes pour l'IA
-              {hint.trim() && (
-                <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
-                  actif
-                </span>
-              )}
-            </span>
-            {hintOpen ? (
-              <ChevronUp className="size-3.5 text-muted-foreground" />
-            ) : (
-              <ChevronDown className="size-3.5 text-muted-foreground" />
+            <Sparkles className="size-3 text-primary" />
+            Prompt pour l'IA
+            {hint.trim() && (
+              <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                actif
+              </span>
             )}
-          </button>
-          {hintOpen && (
-            <div className="space-y-2 border-t px-3 py-2">
-              <Label
-                htmlFor="scene-image-hint"
-                className="sr-only"
-              >
-                Notes IA
-              </Label>
-              <Textarea
-                id="scene-image-hint"
-                value={hint}
-                onChange={(e) => setHint(e.target.value)}
-                rows={2}
-                placeholder={`Ex : "lumière dorée du soir", "Marie au premier plan, l'air triste", "plan plus large", "couleurs désaturées"`}
-                className="text-xs"
-              />
-              <p className="text-[10px] text-muted-foreground">
-                Ces notes s'ajoutent au prompt de Phase 1 pour orienter le
-                rendu sans réécrire l'action. Persistées avec la scène.
-              </p>
-            </div>
-          )}
+          </Label>
+          <MentionTextarea
+            id={`scene-image-hint-${frame}`}
+            value={hint}
+            onChange={setHint}
+            options={mentionOptions}
+            rows={3}
+            placeholder={
+              frame === 'start'
+                ? `Ex : "@Marie au premier plan, l'air triste", "lumière dorée du soir", "plan plus large", "couleurs désaturées"`
+                : `Ex : "@Marie referme le portefeuille, regard baissé", "@Paul s'éloigne, dos à la caméra", "lumière qui s'éteint"`
+            }
+            className="mt-1 text-xs"
+          />
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            {frame === 'start'
+              ? 'Décris la posture / l\'attitude au DÉBUT de la scène. Tape '
+              : 'Décris ce qui se passe à la FIN de la scène (geste accompli, expression conclusive, position finale). Tape '}
+            <code>@</code> pour mentionner un personnage. Persisté avec la scène.
+          </p>
         </div>
 
         {image.variants.length === 0 ? (
