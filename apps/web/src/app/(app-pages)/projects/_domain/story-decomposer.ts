@@ -13,6 +13,22 @@
 export interface StoryDecomposer {
   decompose(input: DecomposeStoryInput): Promise<StoryDecomposition>;
   extend(input: ExtendStoryInput): Promise<StoryDecomposition>;
+  refineScene(input: RefineSceneInput): Promise<SceneDraft>;
+}
+
+/**
+ * Inputs to rewrite a single scene with AI guidance, before persistence.
+ * The model receives the full story + every current scene as context, and
+ * the user's feedback about *what's wrong with this specific scene*.
+ * It returns ONE rewritten scene (same slot in the list).
+ */
+export interface RefineSceneInput {
+  title: string;
+  story: string;
+  scenes: SceneDraft[];
+  sceneIndex: number;
+  feedback: string;
+  generateDialogues?: boolean;
 }
 
 export interface DecomposeStoryInput {
@@ -77,6 +93,13 @@ export interface SceneDraft {
   /** Names mentioned in this scene — matched against the project catalog. */
   characterNames: string[];
   locationNames: string[];
+  /** Silent hold (s) reserved BEFORE the first spoken line. AI-generated
+   *  based on narrative weight (heavy line at end of N-1 → opening beat
+   *  here so the character can react before answering). 0–2.0s. */
+  openingBeatSeconds: number;
+  /** Silent hold (s) reserved AFTER the last spoken line. AI-generated;
+   *  prevents brutal scene-to-scene chaining. Default 0.5s. 0–2.0s. */
+  closingBeatSeconds: number;
 }
 
 export interface CatalogSuggestion {

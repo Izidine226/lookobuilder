@@ -127,11 +127,30 @@ function buildPrompt(
 ): string {
   const refLegend = references
     .map((r, i) => {
-      const role = r.kind === 'character' ? 'Personnage' : 'Lieu';
+      const role =
+        r.kind === 'character'
+          ? 'Personnage'
+          : r.kind === 'location'
+            ? 'Lieu'
+            : 'Frame de référence (continuité)';
       const desc = r.description.trim() ? ` — ${r.description.trim()}` : '';
       return `Image ${i + 1} (${role}): ${r.label}${desc}`;
     })
     .join('\n');
+
+  // Continuity anchor (e.g. start frame fed when generating the end frame):
+  // we tell the model in plain language that this image is NOT a separate
+  // subject — it's the SAME shot at an earlier instant. Without this hint
+  // the model treats it like any other reference and may invent a new scene.
+  const hasContinuityAnchor = references.some((r) => r.kind === 'continuity');
+  const continuityClause = hasContinuityAnchor
+    ? [
+        '⚠️ CONTINUITÉ : une des images de référence ci-dessous est marquée "Frame de référence (continuité)". C\'est la frame de DÉPART de ce même plan, validée par le réalisateur.',
+        'Tu dois rendre un instant POSTÉRIEUR du même plan : mêmes personnages avec mêmes traits / tenue / coiffure exactes, même décor, même lumière, même cadrage caméra. Seuls la posture, le geste et l\'expression évoluent vers le moment de fin demandé.',
+        'N\'invente pas un nouveau lieu, ne change pas l\'angle de vue, ne change pas l\'éclairage.',
+        '',
+      ].join('\n')
+    : '';
 
   const visualOnlyPrompt = stripNonVisualSections(omniPrompt);
 
@@ -143,6 +162,7 @@ function buildPrompt(
     `Format obligatoire : ${aspectRatio} (vertical TikTok).`,
     'Cohérence visuelle : les personnages et lieux doivent ressembler EXACTEMENT à leurs photos de référence ci-dessous.',
     '',
+    continuityClause,
     references.length > 0 ? 'Légende des images de référence (ordre = numéro) :' : '',
     refLegend,
     '',

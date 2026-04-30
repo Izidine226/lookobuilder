@@ -12,17 +12,23 @@
 
 import 'server-only';
 
+import type { ImageEditor } from '@/app/(app-pages)/projects/_domain/image-editor';
+import { NanoBananaImageEditor } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-image-editor';
+import { OpenAIImageEditor } from '@/app/(app-pages)/projects/_domain/providers/openai-image-editor';
+import { GrokImagineVideoGenerator } from './providers/grok-imagine-video-generator';
 import { KlingVideoGenerator } from './providers/kling-video-generator';
-import type { VideoGenerator } from './video-generator';
+import type { VideoCapabilities, VideoGenerator } from './video-generator';
 
 // ---------------------------------------------------------------------------
 // Video (image-to-video)
 // ---------------------------------------------------------------------------
 
 const klingVideoGenerator = new KlingVideoGenerator();
+const grokImagineVideoGenerator = new GrokImagineVideoGenerator();
 
 export const videoProviders = {
   kling: klingVideoGenerator,
+  'grok-imagine': grokImagineVideoGenerator,
 } as const satisfies Record<string, VideoGenerator>;
 
 export type VideoProviderId = keyof typeof videoProviders;
@@ -49,4 +55,76 @@ export function isDefaultVideoProviderConfigured(): boolean {
   return typeof maybe.isConfigured === 'function'
     ? Boolean(maybe.isConfigured())
     : true;
+}
+
+/** Lightweight descriptor exposed to the client (no SDK / secrets). Used by
+ *  the UI to render a provider picker and gate input fields per provider. */
+export interface VideoProviderDescriptor {
+  id: VideoProviderId;
+  label: string;
+  capabilities: VideoCapabilities;
+}
+
+/** Server-side: list providers with their capabilities, safe to ship to the
+ *  client. Filters out providers missing credentials so users only see what
+ *  actually works in this deployment. */
+export function listConfiguredVideoProviders(): VideoProviderDescriptor[] {
+  return (Object.entries(videoProviders) as [VideoProviderId, VideoGenerator][])
+    .filter(([, p]) => {
+      // biome-ignore lint/suspicious/noExplicitAny: duck-typed capability check
+      const maybe = p as any;
+      return typeof maybe.isConfigured === 'function'
+        ? Boolean(maybe.isConfigured())
+        : true;
+    })
+    .map(([id, p]) => ({
+      id,
+      label: p.label,
+      capabilities: p.capabilities,
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// Image editing (image-to-image)
+// ---------------------------------------------------------------------------
+
+const nanoBananaImageEditor = new NanoBananaImageEditor();
+const openAIImageEditor = new OpenAIImageEditor();
+
+export const imageEditors = {
+  'nano-banana-pro': nanoBananaImageEditor,
+  'openai-gpt-image-2': openAIImageEditor,
+} as const satisfies Record<string, ImageEditor>;
+
+export type ImageEditorId = keyof typeof imageEditors;
+
+export const DEFAULT_IMAGE_EDITOR: ImageEditorId =
+  (process.env.DEFAULT_IMAGE_EDITOR as ImageEditorId) ?? 'nano-banana-pro';
+
+export function getImageEditor(id?: ImageEditorId): ImageEditor {
+  const key = id ?? DEFAULT_IMAGE_EDITOR;
+  const editor = imageEditors[key];
+  if (!editor) {
+    throw new Error(`Image editor inconnu: ${key}`);
+  }
+  return editor;
+}
+
+export interface ImageEditorDescriptor {
+  id: ImageEditorId;
+  label: string;
+}
+
+/** Server-side: list configured image editors (filters out those missing
+ *  credentials). Used by the SceneImageEditDialog to render the picker. */
+export function listConfiguredImageEditors(): ImageEditorDescriptor[] {
+  return (Object.entries(imageEditors) as [ImageEditorId, ImageEditor][])
+    .filter(([, e]) => {
+      // biome-ignore lint/suspicious/noExplicitAny: duck-typed
+      const maybe = e as any;
+      return typeof maybe.isConfigured === 'function'
+        ? Boolean(maybe.isConfigured())
+        : true;
+    })
+    .map(([id, e]) => ({ id, label: e.label }));
 }

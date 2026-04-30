@@ -48,6 +48,29 @@ export interface OmniCompileInput {
   actionPlan?: string;
   characters: ProjectCharacter[];
   style: StylePreset | null;
+  /**
+   * Optional episode-level context. When provided, the compiler emits a
+   * "## Episode context" header at the top of the prompt with the scene
+   * position, episode title and a one-line recap of the PREVIOUS scene's
+   * action.
+   *
+   * Why: starting from scene 5+ Nano Banana Pro tends to "forget" who the
+   * cast is and where the action takes place — the cumulative legend gets
+   * diluted in the multimodal payload. Anchoring each call with a tight,
+   * always-present context block prevents drift (test report 2026-04-30 §4).
+   */
+  context?: SceneContext;
+}
+
+export interface SceneContext {
+  episodeTitle?: string;
+  /** 1-based scene index in the episode. */
+  sceneIndex?: number;
+  /** Total number of scenes in the episode. */
+  sceneTotal?: number;
+  /** One-line recap of the previous scene's action (raw FR is fine — the
+   *  upstream translator handles it). Cap is enforced in the compiler. */
+  previousBeat?: string;
 }
 
 export interface OmniCompileResult {
@@ -200,6 +223,41 @@ export function compileSceneToOmni(
   //    list of references at the bottom for the operator's convenience.
   const parts: string[] = [];
 
+  // 4a. Episode context — pinned at the top so the model anchors on it
+  //     before drifting into the long body. Cap each line so the block
+  //     stays under ~150 tokens even on a long episode.
+  const ctx = input.context;
+  if (
+    ctx &&
+    (ctx.episodeTitle || ctx.sceneIndex || ctx.previousBeat || charactersInOrder.length > 0)
+  ) {
+    parts.push('## Episode context');
+    if (ctx.episodeTitle && ctx.sceneIndex && ctx.sceneTotal) {
+      parts.push(
+        `Episode: "${truncateLine(ctx.episodeTitle, 80)}", scene ${ctx.sceneIndex}/${ctx.sceneTotal}.`,
+      );
+    } else if (ctx.sceneIndex && ctx.sceneTotal) {
+      parts.push(`Scene ${ctx.sceneIndex}/${ctx.sceneTotal}.`);
+    }
+    if (ctx.previousBeat && ctx.previousBeat.trim()) {
+      parts.push(
+        `Previous beat: ${truncateLine(ctx.previousBeat.trim(), 200)}`,
+      );
+    }
+    if (charactersInOrder.length > 0) {
+      const flat = charactersInOrder
+        .map((c) => {
+          const desc = c.description.trim();
+          return desc
+            ? `${c.name} (${truncateLine(desc, 80)})`
+            : c.name;
+        })
+        .join(', ');
+      parts.push(`Active cast in this scene: ${flat}.`);
+    }
+    parts.push('');
+  }
+
   // Element legend so Kling knows what each tag is supposed to look like.
   if (charactersInOrder.length > 0) {
     parts.push('## Cast');
@@ -251,4 +309,11 @@ export function compileSceneToOmni(
     slots,
     warnings,
   };
+}
+
+/** Single-line cap with an ellipsis. Avoids the Episode context block
+ *  ballooning when the user pastes a paragraph in a description field. */
+function truncateLine(s: string, max: number): string {
+  const flat = s.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }

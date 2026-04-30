@@ -204,6 +204,8 @@ const sceneDraftSchema = z.object({
   dialogue: z.string().default(''),
   characterNames: z.array(z.string()).default([]),
   locationNames: z.array(z.string()).default([]),
+  openingBeatSeconds: z.number().min(0).max(3).default(0),
+  closingBeatSeconds: z.number().min(0).max(3).default(0.5),
 });
 
 const suggestionSchema = z.object({
@@ -308,6 +310,8 @@ export const createProjectAction = authActionClient
           // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
           episode_id: episodeId,
           order_index: i + 1,
+          opening_beat_seconds: s.openingBeatSeconds,
+          closing_beat_seconds: s.closingBeatSeconds,
         } as any;
       });
       const { error: scenesErr } = await supabase.from('scenes').insert(rows);
@@ -416,6 +420,8 @@ export const appendToProjectAction = authActionClient
           // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
           episode_id: targetEpisodeId,
           order_index: startIndex + i,
+          opening_beat_seconds: s.openingBeatSeconds,
+          closing_beat_seconds: s.closingBeatSeconds,
         } as any;
       });
       const { error } = await supabase.from('scenes').insert(rows);

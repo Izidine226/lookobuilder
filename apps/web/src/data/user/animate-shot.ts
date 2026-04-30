@@ -11,19 +11,27 @@
 
 import {
   getVideoProvider,
+  listConfiguredVideoProviders,
+  type VideoProviderDescriptor,
   type VideoProviderId,
+  videoProviders,
 } from '@/app/(app-pages)/storyboards/_domain/ai-registry';
 import { authActionClient } from '@/lib/safe-action';
 import { createSupabaseClient } from '@/supabase-clients/server';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
+const providerIds = Object.keys(videoProviders) as [VideoProviderId, ...VideoProviderId[]];
+
 const animateSchema = z.object({
   shotId: z.string().uuid(),
   motionPrompt: z.string().min(1).max(2000),
-  durationSeconds: z.number().int().min(3).max(15).optional(),
-  aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
-  provider: z.string().optional(), // provider id from the registry
+  durationSeconds: z.number().int().min(1).max(15).optional(),
+  aspectRatio: z
+    .enum(['9:16', '16:9', '1:1', '4:3', '3:4', '3:2', '2:3'])
+    .optional(),
+  resolution: z.enum(['480p', '720p', '1080p']).optional(),
+  provider: z.enum(providerIds).optional(),
 });
 
 export const animateShotAction = authActionClient
@@ -69,6 +77,7 @@ export const animateShotAction = authActionClient
         motionPrompt: parsedInput.motionPrompt,
         durationSeconds: parsedInput.durationSeconds,
         aspectRatio: parsedInput.aspectRatio,
+        resolution: parsedInput.resolution,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur inconnue';
@@ -90,6 +99,17 @@ export const animateShotAction = authActionClient
 
     revalidatePath(`/projects`);
     return result;
+  });
+
+/**
+ * Returns the list of video providers the current deployment can actually
+ * use (credentials present) along with their capabilities. Used by the UI
+ * to render a provider picker and gate input fields per provider.
+ */
+export const listVideoProvidersAction = authActionClient
+  .schema(z.object({}).optional())
+  .action(async (): Promise<VideoProviderDescriptor[]> => {
+    return listConfiguredVideoProviders();
   });
 
 export const pollShotAnimationAction = authActionClient

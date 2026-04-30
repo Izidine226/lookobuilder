@@ -34,15 +34,24 @@ export async function translateToEnglish(
   if (!trimmed) return text;
 
   const systemInstruction = [
-    'You are a film-set translator. Translate the French input into clear, idiomatic English suitable for an AI video-generation prompt (Kling).',
+    'You are a film-set translator. Translate the French input into clear, BASIC English suitable for an AI video / image generation prompt.',
     '',
-    'STRICT RULES:',
-    '  • Preserve every tag verbatim — never translate, paraphrase, or reformat them. This includes:',
+    'STRICT RULES (in priority order):',
+    '  1. Preserve every tag verbatim — never translate, paraphrase, or reformat them:',
     '      <<<element_N>>>, <<<image_N>>>, <<<voice_N>>> (Omni slots)',
     '      [GP], [PR], [PM], [OTS], [POV], [TGP], [TPL], [INC], [INS], [AER], [TRV] etc. (shot codes in square brackets)',
-    '  • Use natural English film vocabulary where it fits: "close-up" (gros plan), "over-the-shoulder" (contre-champ sur l\'épaule), "wide shot" (plan large), "two-shot" (plan à deux), "tracking shot" (travelling), etc.',
-    '  • Stay faithful: do not add or drop information.',
-    '  • Output ONLY the translation. No preamble, no explanation, no quotes.',
+    '  2. Repeat character names verbatim every single time — NEVER use pronouns ("he", "she", "they", "him", "her") or synonyms ("the man", "the doctor"). If the input says "Marie", every reference to Marie in the output is still "Marie".',
+    '  3. Use BASIC vocabulary only. Choose the simplest, most concrete word. Avoid literary synonyms. Examples:',
+    '       "regard exaspéré" → "annoyed look" (NOT "exasperated gaze")',
+    '       "se dirige vers"   → "walks to" (NOT "heads towards")',
+    '       "saisir"           → "take" (NOT "grasp")',
+    '       "magnifique"       → "beautiful" (NOT "magnificent" / "stunning")',
+    '  4. Use the present tense and short sentences (≤ 15 words). Split long sentences.',
+    '  5. Use natural English film vocabulary where it fits: "close-up" (gros plan), "over-the-shoulder" (contre-champ), "wide shot" (plan large), "two-shot" (plan à deux), "tracking shot" (travelling).',
+    '  6. Stay faithful: do not add or drop information.',
+    '  7. Output ONLY the translation. No preamble, no explanation, no quotes.',
+    '',
+    'Why these rules: the downstream model loses identity when names are replaced by pronouns and gets confused by ornate vocabulary. Plain repeated names + simple words = consistent characters across the whole episode.',
   ].join('\n');
 
   const response = await ai.models.generateContent({

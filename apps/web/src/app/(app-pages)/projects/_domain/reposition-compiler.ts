@@ -1,0 +1,195 @@
+/**
+ * Compiles the Reposition form into a precise English instruction for the
+ * image editor. Pure function — no I/O, no SDK calls — so it's trivially
+ * unit-testable and can run on either the client or the server.
+ *
+ * Why a separate module : we want the *exact same* compiled instruction the
+ * model will see to be visible to the user (preview pane in the dialog).
+ * Co-locating this with the dialog component would tangle pure logic with
+ * React state, making both harder to test and to share.
+ */
+
+export type CameraAngle =
+  | 'front'
+  | 'three_quarter_left'
+  | 'three_quarter_right'
+  | 'profile_left'
+  | 'profile_right'
+  | 'back'
+  | 'top_down'
+  | 'low_angle';
+
+export type CameraDistance =
+  | 'extreme_close_up'
+  | 'close_up'
+  | 'medium_close_up'
+  | 'medium'
+  | 'wide'
+  | 'extreme_wide';
+
+export type CameraHeight = 'eye_level' | 'high' | 'low';
+
+/** Every option pre-translated to the EN phrase Nano Banana follows best. */
+const ANGLE_PHRASE: Record<CameraAngle, string> = {
+  front: 'front-facing camera, subject looking straight at the lens',
+  three_quarter_left: 'three-quarter angle from the camera-left side',
+  three_quarter_right: 'three-quarter angle from the camera-right side',
+  profile_left: 'side profile, subject facing camera-left',
+  profile_right: 'side profile, subject facing camera-right',
+  back: 'back of the subject, camera behind them',
+  top_down: 'top-down bird\'s-eye angle looking down on the subject',
+  low_angle: 'low angle looking up toward the subject',
+};
+
+const DISTANCE_PHRASE: Record<CameraDistance, string> = {
+  extreme_close_up: 'extreme close-up, framing tight on the eyes / mouth',
+  close_up: 'close-up of the face, head and shoulders only',
+  medium_close_up: 'medium close-up, head down to mid-chest',
+  medium: 'medium shot, framed from the waist up',
+  wide: 'wide shot showing the full body and immediate surroundings',
+  extreme_wide: 'extreme wide shot, subject small in the environment',
+};
+
+const HEIGHT_PHRASE: Record<CameraHeight, string> = {
+  eye_level: 'camera at the subject\'s eye level',
+  high: 'camera placed above the subject\'s eye line',
+  low: 'camera placed below the subject\'s eye line',
+};
+
+/** UI-friendly French labels for the picker. */
+export const ANGLE_LABELS: Record<CameraAngle, string> = {
+  front: 'Face',
+  three_quarter_left: '3/4 gauche',
+  three_quarter_right: '3/4 droite',
+  profile_left: 'Profil gauche',
+  profile_right: 'Profil droit',
+  back: 'Dos',
+  top_down: 'Plongée',
+  low_angle: 'Contre-plongée',
+};
+
+export const DISTANCE_LABELS: Record<CameraDistance, string> = {
+  extreme_close_up: 'Très gros plan',
+  close_up: 'Gros plan',
+  medium_close_up: 'Plan rapproché',
+  medium: 'Plan moyen',
+  wide: 'Plan large',
+  extreme_wide: 'Plan très large',
+};
+
+export const HEIGHT_LABELS: Record<CameraHeight, string> = {
+  eye_level: 'Niveau des yeux',
+  high: 'Au-dessus',
+  low: 'En dessous',
+};
+
+export interface RepositionInput {
+  angle: CameraAngle;
+  distance: CameraDistance;
+  height: CameraHeight;
+  /** Lock identity / setting / lighting. Default true everywhere — flipping
+   *  any of these off lets the model take more creative liberty. */
+  preserveSubjects: boolean;
+  preserveSetting: boolean;
+  preserveLighting: boolean;
+  /** Optional free-text addendum the user can append ("le visage plus
+   *  inquiet", "lumière dorée"). */
+  extra?: string;
+  /** True when the user picked a POSE-only reference. The compiler then
+   *  emits the "pose dominates source" clause so the model knows to drop
+   *  any source props (money in hand, etc.) that no longer fit the new
+   *  body language — without the user having to list them. */
+  hasPoseReference?: boolean;
+}
+
+/**
+ * Build an English instruction Nano Banana Pro can act on. We frame it as a
+ * RE-RENDER of the same scene from a different camera position, NOT as a
+ * crop / 2D edit — otherwise the model occasionally returns the original
+ * image untouched.
+ */
+export function compileRepositionInstruction(input: RepositionInput): string {
+  const parts: string[] = [
+    'Re-render the EXACT same scene from a different camera position. This is a reframe, not a remake.',
+    `Camera setup: ${ANGLE_PHRASE[input.angle]}, ${DISTANCE_PHRASE[input.distance]}, ${HEIGHT_PHRASE[input.height]}.`,
+    // Hard rules : keep the cast count + the location identical. Without
+    // these clauses the model occasionally adds / removes characters or
+    // morphs the location into a generic restaurant (test report 2026-04-30).
+    'Keep the SAME number of people, in the same arrangement and roles. Do NOT add new people, do NOT remove anyone present in the source. Do NOT swap one person for another.',
+    'Do NOT change clothing, accessories or props held by the subjects unless explicitly told to. Same outfits down to fabric and color.',
+    'Do NOT change the location: same walls, same furniture, same objects on the table, same window frames, same wall art. The scene is identical, only the camera viewpoint changes.',
+  ];
+
+  const preserveBits: string[] = [];
+  if (input.preserveSubjects)
+    preserveBits.push('every subject\'s exact face, hair, skin tone, clothing and accessories');
+  if (input.preserveSetting)
+    preserveBits.push('the exact same setting, decor and background details');
+  if (input.preserveLighting)
+    preserveBits.push('the same lighting direction, color temperature and mood');
+  if (preserveBits.length > 0) {
+    parts.push(`Preserve: ${preserveBits.join('; ')}.`);
+  }
+
+  parts.push(
+    'Think of the source image as a frozen 3D space. Move the virtual camera around that space — do not regenerate the scene, only re-photograph it from the new viewpoint.',
+  );
+
+  if (input.hasPoseReference) {
+    // Tell the model up-front that pose references override the source's
+    // body-language-dependent props. This pairs with the per-ref
+    // "POSE-ONLY" directive so the model has the rule reinforced from
+    // both sides (global rule + per-ref clause).
+    parts.push(
+      'A pose reference image is attached (tagged ROLE: POSE-ONLY). It REPLACES the source\'s body language: the subject\'s posture, gaze, hands and expression in the output match the pose reference, not the source. Anything the source showed that no longer fits the new body language (e.g. an outstretched hand holding cash, a phone in hand, a card being passed) is REMOVED from the output — you do not need to be told prop by prop, the new pose dictates physically what stays. The face, outfit, decor, lighting and other characters all keep their source identity.',
+    );
+  }
+
+  parts.push(
+    'No text, no captions, no speech bubbles, no watermark anywhere in the image.',
+  );
+
+  if (input.extra && input.extra.trim()) {
+    parts.push(`Additional notes (apply them strictly, invent nothing else): ${input.extra.trim()}`);
+  }
+
+  return parts.join(' ');
+}
+
+/**
+ * Build an English instruction for free-form prompt edits. Mirrors the
+ * reposition compiler so the editor receives a consistent shape regardless
+ * of which mode the user picked.
+ *
+ * `addElements` lists short labels (e.g. "@Marie", "table de cuisine") the
+ * user wants inserted; the model also receives their reference photos via
+ * EditImageInput.references so identity stays consistent.
+ */
+export interface FreeEditInput {
+  /** What the user typed verbatim. We keep it as-is + add guardrails. */
+  userPrompt: string;
+  /** Optional list of catalog labels being added. Used to draft the legend
+   *  Nano Banana sees alongside the reference images. */
+  addedElementLabels?: string[];
+}
+
+export function compileFreeEditInstruction(input: FreeEditInput): string {
+  const parts: string[] = [
+    'Edit this image according to the instruction below.',
+    'Preserve every element that the instruction does not explicitly touch — same subjects, same setting, same lighting, same style.',
+  ];
+
+  if (input.addedElementLabels && input.addedElementLabels.length > 0) {
+    parts.push(
+      `New elements to insert (their reference photos follow this prompt — match them exactly): ${input.addedElementLabels.join(', ')}.`,
+    );
+  }
+
+  parts.push(`Instruction: ${input.userPrompt.trim()}`);
+
+  parts.push(
+    'No text, no captions, no speech bubbles, no watermark anywhere in the image.',
+  );
+
+  return parts.join(' ');
+}

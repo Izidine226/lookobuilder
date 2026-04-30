@@ -68,6 +68,12 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const [action, setAction] = useState(view.scene.action);
   const [dialogue, setDialogue] = useState(view.scene.dialogue);
   const [actionPlan, setActionPlan] = useState(view.scene.actionPlan);
+  const [openingBeat, setOpeningBeat] = useState<number>(
+    view.scene.openingBeatSeconds,
+  );
+  const [closingBeat, setClosingBeat] = useState<number>(
+    view.scene.closingBeatSeconds,
+  );
   const [beats, setBeats] = useState<Beat[] | null>(null);
 
   const actionRef = useRef<HTMLTextAreaElement>(null);
@@ -275,6 +281,8 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     action: string;
     dialogue: string;
     actionPlan: string;
+    openingBeatSeconds: number;
+    closingBeatSeconds: number;
   } | null>(null);
 
   /** Compose the final prompt sent to the LLM: structured staging prefix
@@ -327,6 +335,8 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
           action: res.data.action,
           dialogue: res.data.dialogue,
           actionPlan: res.data.actionPlan,
+          openingBeatSeconds: res.data.openingBeatSeconds ?? 0,
+          closingBeatSeconds: res.data.closingBeatSeconds ?? 0,
         });
         toast.success('Proposition prête — relis et clique Appliquer.');
       }
@@ -342,6 +352,8 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     setAction(adaptProposal.action);
     setDialogue(adaptProposal.dialogue);
     setActionPlan(adaptProposal.actionPlan);
+    setOpeningBeat(adaptProposal.openingBeatSeconds);
+    setClosingBeat(adaptProposal.closingBeatSeconds);
     try {
       await updateSceneAction({
         id: view.scene.id,
@@ -349,6 +361,8 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
         action: adaptProposal.action,
         dialogue: adaptProposal.dialogue,
         actionPlan: adaptProposal.actionPlan,
+        openingBeatSeconds: adaptProposal.openingBeatSeconds,
+        closingBeatSeconds: adaptProposal.closingBeatSeconds,
       });
     } catch {
       // Non-fatal — values are in state and will persist on next blur.
@@ -755,6 +769,65 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                 />
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor="proposal-opening-beat" className="text-[11px]">
+                    Beat d'ouverture (s)
+                  </Label>
+                  <input
+                    id="proposal-opening-beat"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={adaptProposal.openingBeatSeconds}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setAdaptProposal((p) =>
+                        p
+                          ? {
+                              ...p,
+                              openingBeatSeconds: Number.isFinite(v) ? v : 0,
+                            }
+                          : p,
+                      );
+                    }}
+                    className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">
+                    Silence avant la 1re réplique. 0 = enchaîne direct.
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="proposal-closing-beat" className="text-[11px]">
+                    Beat de fin (s)
+                  </Label>
+                  <input
+                    id="proposal-closing-beat"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={adaptProposal.closingBeatSeconds}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setAdaptProposal((p) =>
+                        p
+                          ? {
+                              ...p,
+                              closingBeatSeconds: Number.isFinite(v) ? v : 0,
+                            }
+                          : p,
+                      );
+                    }}
+                    className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">
+                    Silence après la dernière réplique. Évite la coupe sèche.
+                  </p>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2">
                 <Button
                   type="button"
@@ -944,6 +1017,7 @@ Paul lève les yeux de son livre."
             view.locations,
           )}
           previousVideoUrl={prevScene?.videoUrl ?? null}
+          previousVideoTrimEnd={prevScene?.videoTrimEnd ?? null}
           mentionOptions={mentionOptions}
         />
         <SceneImagePanel
@@ -971,6 +1045,12 @@ Paul lève les yeux de son livre."
           actionPlan={actionPlan}
           onActionPlanChange={setActionPlan}
           initialActionPlan={view.scene.actionPlan}
+          openingBeatSeconds={openingBeat}
+          onOpeningBeatChange={setOpeningBeat}
+          closingBeatSeconds={closingBeat}
+          onClosingBeatChange={setClosingBeat}
+          initialOpeningBeatSeconds={view.scene.openingBeatSeconds}
+          initialClosingBeatSeconds={view.scene.closingBeatSeconds}
           initialVideo={view.video}
           action={action}
           dialogue={dialogue}

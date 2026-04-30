@@ -410,6 +410,7 @@ export type Database = {
           audio_error: string | null
           audio_status: Database["public"]["Enums"]["scene_audio_status"]
           audio_url: string | null
+          closing_beat_seconds: number
           created_at: string
           dialogue: string
           end_image_error: string | null
@@ -425,6 +426,7 @@ export type Database = {
           image_url: string | null
           image_variants: Json
           location_id: string | null
+          opening_beat_seconds: number
           order_index: number
           owner_id: string | null
           script: string
@@ -450,6 +452,7 @@ export type Database = {
           audio_error?: string | null
           audio_status?: Database["public"]["Enums"]["scene_audio_status"]
           audio_url?: string | null
+          closing_beat_seconds?: number
           created_at?: string
           dialogue?: string
           end_image_error?: string | null
@@ -465,6 +468,7 @@ export type Database = {
           image_url?: string | null
           image_variants?: Json
           location_id?: string | null
+          opening_beat_seconds?: number
           order_index?: number
           owner_id?: string | null
           script?: string
@@ -490,6 +494,7 @@ export type Database = {
           audio_error?: string | null
           audio_status?: Database["public"]["Enums"]["scene_audio_status"]
           audio_url?: string | null
+          closing_beat_seconds?: number
           created_at?: string
           dialogue?: string
           end_image_error?: string | null
@@ -505,6 +510,7 @@ export type Database = {
           image_url?: string | null
           image_variants?: Json
           location_id?: string | null
+          opening_beat_seconds?: number
           order_index?: number
           owner_id?: string | null
           script?: string

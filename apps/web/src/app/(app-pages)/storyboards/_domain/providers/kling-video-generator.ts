@@ -17,6 +17,7 @@ import 'server-only';
 import type {
   AnimateInput,
   AnimateResult,
+  VideoCapabilities,
   VideoGenerator,
 } from '../video-generator';
 
@@ -26,6 +27,18 @@ const KLING_BASE_URL =
 export class KlingVideoGenerator implements VideoGenerator {
   readonly id = 'kling';
   readonly label = 'Kling AI';
+  readonly capabilities: VideoCapabilities = {
+    supportsEndFrame: true,
+    supportsReferenceImages: false,
+    // Kling-v3 accepts 5–15s in practice (5s default, longer plans are
+    // billed proportionally). Using the full range so the picker exposes
+    // 5 / 7 / 10 / 12 / 15 chips — the user can pick any of them.
+    durationRange: [5, 15],
+    supportedAspectRatios: ['9:16', '16:9', '1:1'],
+    // Kling derives resolution from the model — we don't expose a knob.
+    supportedResolutions: [],
+    ephemeralOutputs: false,
+  };
 
   private readonly accessKey: string | undefined;
   private readonly secretKey: string | undefined;

@@ -6,12 +6,20 @@ import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import {
   animateShotAction,
+  listVideoProvidersAction,
   pollShotAnimationAction,
 } from '@/data/user/animate-shot';
 import { AlertCircle, Film, Play } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { Shot, ShotVideo } from '../_domain/types';
+
+interface ProviderOption {
+  id: string;
+  label: string;
+  supportsResolution: boolean;
+  resolutions: readonly string[];
+}
 
 interface ShotAnimationPanelProps {
   shot: Shot;
@@ -39,6 +47,43 @@ export function ShotAnimationPanel({
     'Subtle camera push-in, natural motion.';
   const [motionPrompt, setMotionPrompt] = useState(defaultPrompt);
   const [submitting, setSubmitting] = useState(false);
+
+  // Provider picker — populated from the server (only providers with
+  // credentials are exposed, so the user can't pick a dead one).
+  const [providers, setProviders] = useState<ProviderOption[]>([]);
+  const [providerId, setProviderId] = useState<string | undefined>(
+    shot.video.provider ?? undefined,
+  );
+  const [resolution, setResolution] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await listVideoProvidersAction({});
+        if (cancelled) return;
+        const list = (res?.data ?? []).map((p) => ({
+          id: p.id,
+          label: p.label,
+          supportsResolution: p.capabilities.supportedResolutions.length > 0,
+          resolutions: p.capabilities.supportedResolutions,
+        }));
+        setProviders(list);
+        // If the shot doesn't yet have a provider, default to the first
+        // configured one — keeps the form deterministic.
+        if (!providerId && list[0]) setProviderId(list[0].id);
+      } catch {
+        // Listing is best-effort; the server action itself will still pick
+        // the env default if the user submits without a chosen provider.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentProvider = providers.find((p) => p.id === providerId);
 
   const isPolling =
     shot.video.status === 'queued' || shot.video.status === 'processing';
@@ -101,6 +146,10 @@ export function ShotAnimationPanel({
         shotId: shot.id,
         motionPrompt: motionPrompt.trim() || defaultPrompt,
         aspectRatio: '9:16',
+        // biome-ignore lint/suspicious/noExplicitAny: provider id narrowed server-side
+        provider: providerId as any,
+        // biome-ignore lint/suspicious/noExplicitAny: resolution narrowed server-side
+        resolution: resolution as any,
       });
       if (res?.serverError) {
         onVideoPatch({ status: 'error', error: res.serverError });
@@ -151,6 +200,49 @@ export function ShotAnimationPanel({
           disabled={isPolling || submitting}
         />
       </div>
+
+      {providers.length > 0 ? (
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1.5">
+            <Label htmlFor={`provider-${shot.id}`}>Fournisseur</Label>
+            <select
+              id={`provider-${shot.id}`}
+              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+              value={providerId ?? ''}
+              onChange={(e) => {
+                setProviderId(e.target.value);
+                setResolution(undefined);
+              }}
+              disabled={isPolling || submitting}
+            >
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {currentProvider?.supportsResolution ? (
+            <div className="space-y-1.5">
+              <Label htmlFor={`resolution-${shot.id}`}>Résolution</Label>
+              <select
+                id={`resolution-${shot.id}`}
+                className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                value={resolution ?? ''}
+                onChange={(e) => setResolution(e.target.value || undefined)}
+                disabled={isPolling || submitting}
+              >
+                <option value="">Auto</option>
+                {currentProvider.resolutions.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {shot.video.url && shot.video.status === 'ready' ? (
         <video
