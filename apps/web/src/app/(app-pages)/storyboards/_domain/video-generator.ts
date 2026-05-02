@@ -55,6 +55,21 @@ export interface AnimateInput {
   /** Optional reference frames (multi-image conditioning, e.g. Grok
    *  `reference_images`). Adapters that don't support it silently ignore. */
   referenceImageUrls?: string[];
+  /** Optional labelled references — same images as `referenceImageUrls`,
+   *  paired with the named subject they represent. When provided, adapters
+   *  that build a per-image legend (Grok's `<IMAGE_N>` syntax) can name
+   *  each one explicitly so the model knows whose voice belongs to whom.
+   *  When both fields are passed, this one takes precedence. */
+  references?: Array<{
+    url: string;
+    label: string;
+    kind?: 'character' | 'location' | 'prop';
+    /** Omni grammar binding — e.g. `<<<element_1>>>`. When the chosen
+     *  provider declares `supportsOmniGrammar`, the adapter aligns each
+     *  reference image with the slot tag the prompt mentions, so the
+     *  upstream model knows which face goes with which name. */
+    slotTag?: string;
+  }>;
   /** What should happen on screen — short English sentence. */
   motionPrompt: string;
   /** Hints the provider may or may not honour. */
@@ -84,6 +99,18 @@ export interface AnimateResult {
 export interface VideoCapabilities {
   supportsEndFrame: boolean;
   supportsReferenceImages: boolean;
+  /** Hard cap on `references[]` accepted by the upstream API. Used by the
+   *  caller to truncate / warn before sending. Optional — adapters that
+   *  don't need a cap (or accept arbitrary counts) can omit it. */
+  maxReferenceImages?: number;
+  /** Adapter consumes Omni-grammar prompts (`<<<element_N>>>`,
+   *  `<<<image_N>>>`, `<<<voice_N>>>`) verbatim. When false (default),
+   *  the caller must denormalise the prompt to plain text first. */
+  supportsOmniGrammar?: boolean;
+  /** Provider accepts a video reference (e.g. Kling Omni). */
+  supportsVideoReference?: boolean;
+  /** Provider accepts a multi-shot prompt (one generation → N shots). */
+  supportsMultiShot?: boolean;
   /** [min, max] in seconds, inclusive. */
   durationRange: readonly [number, number];
   supportedAspectRatios: readonly AspectRatio[];

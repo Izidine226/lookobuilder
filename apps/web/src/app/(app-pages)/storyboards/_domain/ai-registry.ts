@@ -16,19 +16,39 @@ import type { ImageEditor } from '@/app/(app-pages)/projects/_domain/image-edito
 import { NanoBananaImageEditor } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-image-editor';
 import { OpenAIImageEditor } from '@/app/(app-pages)/projects/_domain/providers/openai-image-editor';
 import { GrokImagineVideoGenerator } from './providers/grok-imagine-video-generator';
-import { KlingVideoGenerator } from './providers/kling-video-generator';
+import { KlingOfficialApiClient } from './providers/kling/kling-api-client';
+import { KlingV16VideoGenerator } from './providers/kling/kling-v1-6-video-generator';
+import { KlingV3OmniVideoGenerator } from './providers/kling/kling-v3-omni-video-generator';
+import { KlingV3VideoGenerator } from './providers/kling/kling-v3-video-generator';
+import { SeedanceVideoGenerator } from './providers/seedance-video-generator';
 import type { VideoCapabilities, VideoGenerator } from './video-generator';
 
 // ---------------------------------------------------------------------------
 // Video (image-to-video)
 // ---------------------------------------------------------------------------
 
-const klingVideoGenerator = new KlingVideoGenerator();
+// DIP — each Kling provider depends on the abstract KlingApiClient
+// interface, not on fetch. All current providers run on the official
+// Kling API (api-singapore.klingai.com, JWT auth):
+//   - kling-v3       → /v1/videos/image2video    (single image, model_name=kling-v3)
+//   - kling-v3-omni  → /v1/videos/omni-video     (multi-image + Omni grammar + multi-shot)
+//   - kling-v1-6     → /v1/videos/multi-image2video (legacy, ≤4 images)
+const klingOfficial = new KlingOfficialApiClient();
+
+const klingV3 = new KlingV3VideoGenerator(klingOfficial);
+const klingV3Omni = new KlingV3OmniVideoGenerator(klingOfficial);
+const klingV16 = new KlingV16VideoGenerator(klingOfficial);
 const grokImagineVideoGenerator = new GrokImagineVideoGenerator();
+const seedanceVideoGenerator = new SeedanceVideoGenerator();
 
 export const videoProviders = {
-  kling: klingVideoGenerator,
+  // Back-compat alias for existing rows in `scenes.video_provider`.
+  kling: klingV3,
+  'kling-v3': klingV3,
+  'kling-v3-omni': klingV3Omni,
+  'kling-v1-6': klingV16,
   'grok-imagine': grokImagineVideoGenerator,
+  'seedance-2-fast': seedanceVideoGenerator,
 } as const satisfies Record<string, VideoGenerator>;
 
 export type VideoProviderId = keyof typeof videoProviders;
