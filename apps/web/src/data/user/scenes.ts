@@ -28,6 +28,8 @@ import type { EditImageReference } from '@/app/(app-pages)/projects/_domain/imag
 import { compileSceneToOmni } from '@/app/(app-pages)/projects/_domain/omni-compiler';
 import { translateToEnglish } from '@/app/(app-pages)/projects/_domain/translate-to-english';
 import { NanoBananaSceneImageGenerator } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator';
+import { GeminiPromptEnhancer } from '@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer';
+import type { PromptEnhancer } from '@/app/(app-pages)/projects/_domain/prompt-enhancer';
 import type {
   SceneImageGenerator,
   SceneKeyframeReference,
@@ -51,6 +53,9 @@ export interface SceneEditViewCharacter {
   name: string;
   description: string;
   imageUrl: string | null;
+  /** Set when the character has been pushed to the Kling Element Library
+   *  — surfaces in the AssetReferenceModal as a "synced / unlink" state. */
+  klingElementId?: string | null;
 }
 
 export interface SceneEditViewLocation {
@@ -58,6 +63,7 @@ export interface SceneEditViewLocation {
   name: string;
   description: string;
   imageUrl: string | null;
+  klingElementId?: string | null;
 }
 
 export type SceneVideoStatus =
@@ -279,16 +285,18 @@ export async function getSceneEditView(
   const [charsRes, locsRes, episodeScenesRes] = await Promise.all([
     supabase
       .from('characters')
-      // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
-      .select('id, name, description, image_url' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id not yet in narrow type
+      .select('id, name, description, image_url, kling_element_id' as any)
       .eq('series_id', row.series_id)
-      .order('created_at', { ascending: true }),
+      .order('created_at', { ascending: true })
+      .limit(50),
     supabase
       .from('locations')
-      // biome-ignore lint/suspicious/noExplicitAny: image_url not yet in narrow type
-      .select('id, name, description, image_url' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id not yet in narrow type
+      .select('id, name, description, image_url, kling_element_id' as any)
       .eq('series_id', row.series_id)
-      .order('created_at', { ascending: true }),
+      .order('created_at', { ascending: true })
+      .limit(50),
     // Sibling scenes of the same episode — feed the prev/next nav AND the
     // left-side scene-nav sidebar (thumbnails per scene).
     supabase
@@ -341,6 +349,7 @@ export async function getSceneEditView(
       name: c.name,
       description: c.description ?? '',
       imageUrl: c.image_url ?? null,
+      klingElementId: c.kling_element_id ? String(c.kling_element_id) : null,
     }),
   );
 
@@ -351,6 +360,7 @@ export async function getSceneEditView(
       name: l.name,
       description: l.description ?? '',
       imageUrl: l.image_url ?? null,
+      klingElementId: l.kling_element_id ? String(l.kling_element_id) : null,
     }),
   );
 
@@ -755,12 +765,41 @@ export const adaptSceneAction = authActionClient
 // that prior plan as a "current draft to refine, not replace from scratch".
 // ---------------------------------------------------------------------------
 
+/** One catalog entry that the plan generator may reference. Photos are
+ *  optional but, when present, are fed multimodally so the LLM has visual
+ *  context — important so it doesn't invent strangers when the names alone
+ *  are ambiguous. */
+const planCatalogEntrySchema = z.object({
+  name: z.string().min(1),
+  kind: z.enum(['character', 'location']),
+  description: z.string().optional(),
+  imageUrl: z.string().optional(),
+});
+export type PlanCatalogEntry = z.infer<typeof planCatalogEntrySchema>;
+
+/** Resolved reference returned alongside the generated plan: lets the
+ *  caller see exactly which catalog entry each @-mention pointed to. */
+export interface PlanResolvedReference {
+  /** The mention as it appears in the plan, including the @ prefix. */
+  mention: string;
+  name: string;
+  kind: 'character' | 'location';
+  imageUrl: string | null;
+}
+
 export const generateActionPlanAction = authActionClient
   .schema(
     z.object({
       action: z.string(),
       dialogue: z.string(),
+      /** Legacy field — list of character names. Kept for backwards-compat.
+       *  Prefer `catalog` which includes locations + visual refs. */
       cast: z.array(z.string()).default([]),
+      /** Full project catalog (characters + locations) with their reference
+       *  photos. When provided, it OVERRIDES `cast` and is fed multimodally
+       *  to Gemini so the model has visual context — the @-mentions it
+       *  emits are then strictly limited to these entries. */
+      catalog: z.array(planCatalogEntrySchema).optional(),
       /** Optional: existing plan + free-form notes about inconsistencies. */
       currentPlan: z.string().optional(),
       styleId: z.string().optional(),
@@ -814,21 +853,48 @@ export const generateActionPlanAction = authActionClient
       }
     }
 
+    // Build a strict catalog allowlist. The LLM is told to use ONLY these
+    // names — no invented characters, no invented locations. We also feed
+    // the photos multimodally below so it has visual context.
+    const catalog = parsedInput.catalog ?? [];
+    const charNames = catalog
+      .filter((e) => e.kind === 'character')
+      .map((e) => e.name);
+    const locNames = catalog
+      .filter((e) => e.kind === 'location')
+      .map((e) => e.name);
+    // Backwards-compat : when no `catalog` was provided, fall back to the
+    // legacy `cast` (characters only, no photos).
+    const allowedCharacterNames =
+      charNames.length > 0 ? charNames : parsedInput.cast;
+
     const systemInstruction = [
-      'Tu es chef opérateur. Tu écris UN PLAN D\'ACTION CAMÉRA — un découpage très court (1 à 2 phrases max, idéalement une seule) qui décrit la séquence des cadrages entre l\'image de départ et l\'image d\'arrivée.',
+      "Tu es chef opérateur. Tu écris UN PLAN D'ACTION CAMÉRA — un découpage très court (1 à 2 phrases max, idéalement une seule) qui décrit la séquence des cadrages entre l'image de départ et l'image d'arrivée.",
       '',
       '=== Format ===',
       '  • UNE phrase, deux maximum si la scène le justifie. Style direct, ramassé.',
-      '  • CADRAGES et MOUVEMENTS d\'abord. Une touche d\'émotion autorisée par cadrage (un adjectif, un regard, une attitude — PAS plus). Pas de phrases longues sur la psychologie.',
+      "  • CADRAGES et MOUVEMENTS d'abord. Une touche d'émotion autorisée par cadrage (un adjectif, un regard, une attitude — PAS plus). Pas de phrases longues sur la psychologie.",
       '  • Bon : « Gros plan sur @Marie, agacée. Contre-champ sur @Paul qui détourne le regard. Retour sur @Marie. »',
       '  • Bon : « Travelling avant sur le portefeuille, puis remontée vers @Marie, le regard inquiet. »',
-      '  • Mauvais : « La caméra s\'attarde sur @Marie, son agacement palpable, tandis que… » (trop long, descriptions psychologiques qui s\'enchaînent).',
-      '  • OBLIGATOIRE : préfixe TOUJOURS le nom des personnages avec @ (ex. : @Marie, @Paul). Jamais de nom nu. Le @ permet à l\'éditeur de lier chaque mention à la photo de référence du personnage — sans @, la cohérence visuelle est cassée.',
+      "  • Mauvais : « La caméra s'attarde sur @Marie, son agacement palpable, tandis que… » (trop long, descriptions psychologiques qui s'enchaînent).",
+      "  • OBLIGATOIRE : préfixe TOUJOURS chaque nom avec @ (ex. : @Marie, @Paul, @Restaurant). Jamais de nom nu. Le @ permet à l'éditeur de lier chaque mention à la photo de référence — sans @, la cohérence visuelle est cassée.",
       '  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose ramassée.',
       '',
+      '=== CASTING STRICT ===',
+      "Le projet a un casting fermé. Tu utilises EXCLUSIVEMENT les entrées listées ci-dessous, à l'orthographe exacte (avec accents). Tu ne crées PAS de nouveau personnage, PAS de nouveau lieu. Si l'action mentionne un rôle générique (ex. « le serveur », « le portier »), garde-le générique sans @ — il sera traité comme un figurant, pas comme une référence.",
+      allowedCharacterNames.length > 0
+        ? `  • Personnages disponibles (à préfixer @) : ${allowedCharacterNames.map((n) => `@${n}`).join(', ')}`
+        : "  • Aucun personnage au catalogue — n'utilise PAS de @ pour des personnes.",
+      locNames.length > 0
+        ? `  • Lieux disponibles (à préfixer @) : ${locNames.map((n) => `@${n}`).join(', ')}`
+        : "  • Aucun lieu au catalogue — décris le lieu en prose sans @.",
+      catalog.some((e) => e.imageUrl)
+        ? "  • Des photos de référence sont fournies en pièces jointes — utilise-les pour comprendre à quoi ressemble chaque personnage / lieu et écrire un plan cohérent avec leur apparence."
+        : '',
+      '',
       '=== Règles ===',
-      '  • Reste fidèle aux personnages présents et à l\'action décrite. N\'invente pas d\'événement.',
-      '  • Si l\'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement.',
+      "  • Reste fidèle aux personnages présents et à l'action décrite. N'invente pas d'événement.",
+      "  • Si l'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement.",
       '  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t\'en pour assurer la continuité visuelle (ouvrir sur le bon sujet). Tu NE LA RÉÉCRIS PAS.',
       '  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner, pas un texte à jeter.',
       '',
@@ -837,7 +903,9 @@ export const generateActionPlanAction = authActionClient
         : 'Ton naturel, cinématographique.',
       '',
       'Retourne un objet JSON avec un unique champ "actionPlan" (string).',
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const userMessage = [
       parsedInput.userPrompt?.trim()
@@ -859,10 +927,32 @@ export const generateActionPlanAction = authActionClient
       .filter(Boolean)
       .join('\n');
 
+    // Build multimodal parts so the LLM sees the catalog photos alongside
+    // the legend. Each entry that has a usable image becomes an inline
+    // image part, preceded by a "Image N :" caption so Gemini correlates
+    // the photo with its name.
+    const userParts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: userMessage }];
+    if (catalog.length > 0) {
+      userParts.push({ text: '\n=== Photos de référence du catalogue ===' });
+      for (let i = 0; i < catalog.length; i++) {
+        const entry = catalog[i];
+        const inline = await urlToInlineData(entry.imageUrl ?? '');
+        userParts.push({
+          text: `\nImage ${i + 1} (${entry.kind === 'character' ? 'personnage' : 'lieu'}) — @${entry.name}${
+            entry.description?.trim() ? ` — ${entry.description.trim()}` : ''
+          }${inline ? '' : ' (pas de photo disponible)'}`,
+        });
+        if (inline) userParts.push({ inlineData: inline });
+      }
+    }
+
     try {
       const response = await ai.models.generateContent({
         model: MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        contents: [{ role: 'user', parts: userParts }],
         config: {
           systemInstruction,
           temperature: 0.4,
@@ -877,12 +967,55 @@ export const generateActionPlanAction = authActionClient
       const text = response.text;
       if (!text) throw new Error('Réponse vide.');
       const parsed = JSON.parse(text) as { actionPlan: string };
-      // Post-process: Gemini sometimes omits the @ prefix despite the
-      // explicit system rule. We force-prepend @ on every cast name
-      // appearance using Unicode-aware word boundaries (matches the same
-      // logic the Omni compiler uses downstream).
-      parsed.actionPlan = ensureAtMentions(parsed.actionPlan, parsedInput.cast);
-      return parsed;
+      // Post-process step 1 : force @-prefix on every catalog name that
+      // appears in the plan (Gemini sometimes drops it).
+      const allNames = catalog.length > 0
+        ? catalog.map((e) => e.name)
+        : parsedInput.cast;
+      parsed.actionPlan = ensureAtMentions(parsed.actionPlan, allNames);
+
+      // Post-process step 2 : INTERPOLATION — for each @-mention in the
+      // resulting plan, resolve to the exact catalog entry (by case-
+      // insensitive name match). We surface unknown mentions in a warning
+      // log so they're easy to spot, and we return the resolved set so
+      // downstream callers can use the photo URL directly without re-
+      // looking-it-up. This is what "the references must be linked" means
+      // operationally — the plan becomes a structured pair (text + refs).
+      const mentions = extractAtMentions(parsed.actionPlan);
+      const resolved: PlanResolvedReference[] = [];
+      const unknown: string[] = [];
+      for (const m of mentions) {
+        const target = catalog.find(
+          (e) => e.name.toLowerCase() === m.toLowerCase(),
+        );
+        if (target) {
+          resolved.push({
+            mention: `@${m}`,
+            name: target.name,
+            kind: target.kind,
+            imageUrl: target.imageUrl ?? null,
+          });
+        } else {
+          unknown.push(`@${m}`);
+        }
+      }
+      if (unknown.length > 0) {
+        console.warn(
+          `[generateActionPlan] unresolved @-mentions (not in catalog): ${unknown.join(', ')}. ` +
+            `Allowed names were: ${catalog.map((c) => c.name).join(', ') || '(none)'}`,
+        );
+      }
+      console.log(
+        `[generateActionPlan] resolved ${resolved.length} reference(s):`,
+        resolved.map((r) => `${r.mention}→${r.kind}:${r.imageUrl ? '✓' : '✗ photo'}`).join(', ') ||
+          '∅',
+      );
+
+      return {
+        actionPlan: parsed.actionPlan,
+        references: resolved,
+        unresolvedMentions: unknown,
+      };
     } catch (err) {
       throw new Error(
         `Génération du plan échouée : ${err instanceof Error ? err.message : 'erreur'}`,
@@ -915,6 +1048,53 @@ function ensureAtMentions(text: string, cast: string[]): string {
     out = out.replace(re, `@${name}`);
   }
   return out;
+}
+
+/**
+ * Walks a generated plan and returns every distinct @-mention (without the
+ * @ prefix), case-preserved as written. Used to resolve mentions back to
+ * catalog entries so the caller gets a structured (text, references) pair.
+ */
+function extractAtMentions(text: string): string[] {
+  if (!text) return [];
+  const re = /@([\p{L}\p{N}_][\p{L}\p{N}_\- ]*?)(?=[\s.,;:!?'")\]}—–-]|$)/gu;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of text.matchAll(re)) {
+    const raw = m[1].trim().replace(/\s+$/, '');
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(raw);
+  }
+  return out;
+}
+
+/**
+ * Decode any image URL into the inline_data shape Gemini expects. Same
+ * helper used by the image editor — extracted here for reuse by the plan
+ * generator (which feeds catalog photos multimodally).
+ */
+async function urlToInlineData(
+  imageUrl: string,
+): Promise<{ mimeType: string; data: string } | null> {
+  if (!imageUrl) return null;
+  if (imageUrl.startsWith('data:')) {
+    const match = imageUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) return null;
+    return { mimeType: match[1], data: match[2] };
+  }
+  if (!/^https?:\/\//i.test(imageUrl)) return null;
+  try {
+    const res = await fetch(imageUrl);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    const mimeType = res.headers.get('content-type') ?? 'image/png';
+    return { mimeType, data: buf.toString('base64') };
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1424,6 +1604,7 @@ export const generateSceneImagesAction = authActionClient
     // 4. Compile Omni prompt for the LLM (same compiler the UI uses live).
     const omni = compileSceneToOmni({
       action: scene.action ?? '',
+      actionPlan: scene.action_plan ?? '',
       dialogue: scene.dialogue ?? '',
       characters: characters.map((c) => ({
         id: c.id,
@@ -1444,7 +1625,10 @@ export const generateSceneImagesAction = authActionClient
     // 4. Build the reference list. Only characters/locations actually
     //    mentioned in the scene get their photos attached, in order of
     //    first appearance, to keep the multimodal payload focused.
-    const haystack = `${scene.action ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
+    //    Includes action_plan so a character introduced only in the
+    //    camera plan still gets its photo through to the generator.
+    const haystack =
+      `${scene.action ?? ''}\n${scene.action_plan ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
     const usedRefs: SceneKeyframeReference[] = [];
     const charsByOrder = [...characters]
       .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
@@ -1651,6 +1835,75 @@ export const generateSceneImagesAction = authActionClient
     return { frame: parsedInput.frame, variants: newVariants };
   });
 
+// ---------------------------------------------------------------------------
+// Vision-based prompt improvement — read the blocking off the existing
+// reference image and rewrite the user's free-text prompt into a
+// position-aware version. Helps Nano Banana keep the cast in the right
+// place from one frame to the next.
+// ---------------------------------------------------------------------------
+
+const promptEnhancer: PromptEnhancer = new GeminiPromptEnhancer();
+
+export const enhanceImagePromptAction = authActionClient
+  .schema(
+    z.object({
+      sceneId: z.string().uuid(),
+      frame: z.enum(['start', 'end']),
+      /** What the user typed so far. May be empty — the enhancer drafts
+       *  from scratch when nothing is there yet. */
+      userPrompt: z.string().max(4_000).default(''),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+
+    const { data: row, error } = await supabase
+      .from('scenes')
+      // biome-ignore lint/suspicious/noExplicitAny: per-frame cols
+      .select(
+        'id, series_id, start_image_url, end_image_url' as any,
+      )
+      .eq('id', parsedInput.sceneId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!row) throw new Error('Scène introuvable.');
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const scene = row as any;
+
+    // Visual anchor: for the END frame, the START image IS the continuity
+    // anchor (same convention as the keyframe generator). For the START
+    // frame, the user is iterating on what they already have — use the
+    // selected start variant as anchor. Falls back to the end image if
+    // somehow only that exists.
+    const anchor =
+      parsedInput.frame === 'end'
+        ? (scene.start_image_url ?? scene.end_image_url ?? null)
+        : (scene.start_image_url ?? scene.end_image_url ?? null);
+    if (!anchor) {
+      throw new Error(
+        'Aucune image de référence — génère ou importe d\'abord une image pour qu\'on puisse l\'analyser.',
+      );
+    }
+
+    const { data: chars, error: charsErr } = await supabase
+      .from('characters')
+      .select('name')
+      .eq('series_id', scene.series_id);
+    if (charsErr) throw new Error(charsErr.message);
+    const knownCharacterNames = (chars ?? [])
+      .map((c) => (c as { name: string | null }).name)
+      .filter((n): n is string => Boolean(n));
+
+    const result = await promptEnhancer.enhance({
+      imageUrl: anchor,
+      userPrompt: parsedInput.userPrompt,
+      frame: parsedInput.frame,
+      knownCharacterNames,
+    });
+
+    return result;
+  });
+
 /**
  * Internal helper: generate Phase 1 keyframes for a single scene without the
  * action client wrapper, so bulk actions can call it directly.
@@ -1704,13 +1957,19 @@ async function generateSceneImagesCore(
 
   const omni = compileSceneToOmni({
     action: scene.action ?? '',
+    actionPlan: scene.action_plan ?? '',
     dialogue: scene.dialogue ?? '',
     characters,
     style: stylePresetById(styleId) ?? null,
   });
   if (!omni.prompt) return null;
 
-  const haystack = `${scene.action ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
+  // Include action_plan in the @-mention scan — characters introduced
+  // only in the camera plan (e.g. "Plan large sur @Zachary") would
+  // otherwise be filtered out and their reference photo wouldn't reach
+  // the keyframe generator. Same fix as the animate flow uses.
+  const haystack =
+    `${scene.action ?? ''}\n${scene.action_plan ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
   const usedRefs: SceneKeyframeReference[] = [];
   const charsByOrder = [...characters]
     .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
@@ -2075,30 +2334,55 @@ export const editSceneImageAction = authActionClient
       const haystack = `${String(sceneRow.action ?? '')}\n${String(
         sceneRow.action_plan ?? '',
       )}\n${String(sceneRow.dialogue ?? '')}`.toLowerCase();
+      const haystackHasContent = haystack.replace(/\s+/g, '').length > 0;
+
       const { data: chars } = await supabase
         .from('characters')
         // biome-ignore lint/suspicious/noExplicitAny: image_url
         .select('id, name, description, image_url' as any)
         .eq('series_id', sceneRow.series_id);
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-      const list = ((chars ?? []) as any[]).filter(
+      const allChars = ((chars ?? []) as any[]).filter(
         (c) =>
           c.image_url &&
           typeof c.name === 'string' &&
-          haystack.includes(c.name.toLowerCase()) &&
           !userRefUrls.has(c.image_url),
       );
-      autoRefs = list.map((c) => ({
+      // Try to scope to characters actually mentioned in the scene text.
+      const mentioned = allChars.filter((c) =>
+        haystack.includes(String(c.name).toLowerCase()),
+      );
+
+      // FALLBACK : if the scene has no text yet (newly inserted scene) or
+      // none of the catalog names appear in the haystack, the editor would
+      // otherwise run with ZERO identity anchors and Nano Banana / GPT
+      // happily invent strangers. Send the WHOLE catalog instead — the
+      // MAX_REFS cap downstream will trim it. Better to over-anchor than
+      // to lose identity entirely.
+      let baseList: any[];
+      let fallbackUsed = false;
+      if (mentioned.length > 0) {
+        baseList = mentioned;
+      } else {
+        baseList = allChars;
+        fallbackUsed = true;
+      }
+
+      autoRefs = baseList.map((c) => ({
         imageUrl: c.image_url as string,
         label: c.name as string,
         description:
           typeof c.description === 'string' && c.description.trim()
-            ? `Personnage actif (${c.description.trim().slice(0, 60)})`
-            : 'Personnage actif',
+            ? `Personnage du projet (${c.description.trim().slice(0, 60)})`
+            : 'Personnage du projet',
         role: 'identity' as const,
       }));
       console.log(
-        `[SceneImage edit] auto-injected ${autoRefs.length} identity ref(s):`,
+        `[SceneImage edit] auto-injected ${autoRefs.length} identity ref(s)${
+          fallbackUsed
+            ? ` [fallback: scene text ${haystackHasContent ? 'matches no catalog name' : 'is empty'}, sending full cast]`
+            : ''
+        }:`,
         autoRefs.map((r) => r.label).join(', ') || '∅',
       );
     }
@@ -2168,13 +2452,27 @@ export const editSceneImageAction = authActionClient
  * Scope = same episode (cohérence narrative). If the user later wants
  * series-wide reuse, swap the `.eq('episode_id', …)` for `.eq('series_id', …)`.
  */
+/**
+ * One row in the gallery picker. Two flavours, discriminated by `origin` :
+ *   - 'scene'                : a frame of another scene in the same episode.
+ *   - 'character' / 'location' : a reference photo from the project's catalog.
+ *
+ * Mixing the two in a single feed lets the user pick freely from either
+ * source in the same modal — fewer modals, fewer mental contexts.
+ */
 export interface EpisodeImageEntry {
-  sceneId: string;
-  sceneTitle: string;
-  sceneIndex: number;
-  frame: 'start' | 'end';
   url: string;
-  isSelected: boolean;
+  origin: 'scene' | 'character' | 'location';
+  // --- 'scene' fields ---
+  sceneId?: string;
+  sceneTitle?: string;
+  sceneIndex?: number;
+  frame?: 'start' | 'end';
+  isSelected?: boolean;
+  // --- catalog fields ---
+  catalogId?: string;
+  catalogName?: string;
+  catalogDescription?: string;
 }
 
 export const listEpisodeImagesAction = authActionClient
@@ -2187,11 +2485,11 @@ export const listEpisodeImagesAction = authActionClient
   .action(async ({ parsedInput }): Promise<EpisodeImageEntry[]> => {
     const supabase = await createSupabaseClient();
 
-    // 1. Resolve the source scene's episode_id.
+    // 1. Resolve the source scene's episode_id + series_id.
     const { data: src, error: srcErr } = await supabase
       .from('scenes')
       // biome-ignore lint/suspicious/noExplicitAny: typed cols pending gen-types
-      .select('id, episode_id' as any)
+      .select('id, episode_id, series_id' as any)
       .eq('id', parsedInput.sceneId)
       .maybeSingle();
     if (srcErr) throw new Error(srcErr.message);
@@ -2232,6 +2530,7 @@ export const listEpisodeImagesAction = authActionClient
           if (!url || seen.has(url)) continue;
           seen.add(url);
           out.push({
+            origin: 'scene',
             sceneId: r.id,
             sceneTitle,
             sceneIndex,
@@ -2244,6 +2543,7 @@ export const listEpisodeImagesAction = authActionClient
         // (uploads bypass the variants list in older rows).
         if (selectedUrl && !seen.has(selectedUrl)) {
           out.push({
+            origin: 'scene',
             sceneId: r.id,
             sceneTitle,
             sceneIndex,
@@ -2254,6 +2554,48 @@ export const listEpisodeImagesAction = authActionClient
         }
       }
     }
+
+    // 3. Append the project's catalog (characters + locations) so the user
+    //    can grab a reference photo from the same modal — useful for
+    //    spec'ing a location or a character identity in the edit dialog
+    //    without juggling two pickers.
+    if (srcRow.series_id) {
+      const [charsRes, locsRes] = await Promise.all([
+        supabase
+          .from('characters')
+          // biome-ignore lint/suspicious/noExplicitAny: image_url pending gen-types
+          .select('id, name, description, image_url' as any)
+          .eq('series_id', srcRow.series_id),
+        supabase
+          .from('locations')
+          // biome-ignore lint/suspicious/noExplicitAny: image_url pending gen-types
+          .select('id, name, description, image_url' as any)
+          .eq('series_id', srcRow.series_id),
+      ]);
+      // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+      for (const c of ((charsRes.data ?? []) as any[])) {
+        if (!c.image_url) continue;
+        out.push({
+          origin: 'character',
+          url: c.image_url,
+          catalogId: c.id,
+          catalogName: c.name ?? 'Personnage',
+          catalogDescription: c.description ?? '',
+        });
+      }
+      // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+      for (const l of ((locsRes.data ?? []) as any[])) {
+        if (!l.image_url) continue;
+        out.push({
+          origin: 'location',
+          url: l.image_url,
+          catalogId: l.id,
+          catalogName: l.name ?? 'Lieu',
+          catalogDescription: l.description ?? '',
+        });
+      }
+    }
+
     return out;
   });
 
@@ -2472,8 +2814,8 @@ export const animateSceneAction = authActionClient
     //    consistent with what Phase 1 used for the keyframes.
     const { data: charsRows } = await supabase
       .from('characters')
-      // biome-ignore lint/suspicious/noExplicitAny: image_url
-      .select('id, name, description, image_url' as any)
+      // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id
+      .select('id, name, description, image_url, kling_element_id' as any)
       .eq('series_id', scene.series_id);
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     const characters = ((charsRows ?? []) as any[]).map((c) => ({
@@ -2481,6 +2823,7 @@ export const animateSceneAction = authActionClient
       name: c.name,
       description: c.description ?? '',
       imageUrl: c.image_url ?? null,
+      klingElementId: c.kling_element_id ? String(c.kling_element_id) : null,
     }));
     const styleId: string = scene.series?.style ?? 'natural';
     const omni = compileSceneToOmni({
@@ -2502,6 +2845,13 @@ export const animateSceneAction = authActionClient
     if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
     const translator = new GoogleGenAI({ apiKey });
     const dialogueRawFr = (scene.dialogue ?? '').trim();
+    // Resolve the provider early so we can decide whether to denormalise.
+    // Providers that consume Omni grammar natively (Kling v3 Omni) keep
+    // the <<<element_N>>> / <<<image_N>>> tags intact; everything else
+    // gets the plain-text fallback below.
+    const earlyProvider = getVideoProvider(
+      parsedInput.provider as VideoProviderId | undefined,
+    );
     // Denormalise BEFORE translation — operating on the FR prompt is the
     // only reliable point because:
     //   1. The ## Cast / ## References headers are guaranteed present in
@@ -2511,7 +2861,9 @@ export const animateSceneAction = authActionClient
     //      translator with the name appended next to them ("Ibrahim
     //      <<<element_1>>>"), which then post-substitute to "Ibrahim
     //      Ibrahim". Killing tokens upstream eliminates the doubling.
-    const omniPromptForVideoFr = denormalizeOmniForVideo(omni.prompt, omni.slots);
+    const omniPromptForVideoFr = earlyProvider.capabilities.supportsOmniGrammar
+      ? omni.prompt
+      : denormalizeOmniForVideo(omni.prompt, omni.slots);
     const [omniPromptForVideo, dialogueEn] = await Promise.all([
       translateToEnglish(translator, omniPromptForVideoFr),
       dialogueRawFr ? translateToEnglish(translator, dialogueRawFr) : Promise.resolve(''),
@@ -2522,6 +2874,22 @@ export const animateSceneAction = authActionClient
     const openingBeat = Number(scene.opening_beat_seconds ?? 0) || 0;
     const closingBeat = Number(scene.closing_beat_seconds ?? 0) || 0;
     const motionParts: string[] = [omniPromptForVideo];
+
+    // Cast lock — derived from the catalog characters that appear in the
+    // scene text. Kling / Grok only see the start frame as input, so
+    // without this clause they happily invent waiters, passersby and
+    // doormen when the action mentions a public setting like a restaurant
+    // (test report 2026-04-30 — strangers in the animated output).
+    const castNames = (omni.slots ?? [])
+      .filter((s) => s.kind === 'element')
+      .map((s) => s.label);
+    if (castNames.length > 0) {
+      motionParts.push(
+        '',
+        `Cast lock: the people in this video are ONLY ${castNames.join(', ')} — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.`,
+      );
+    }
+
     if (dialogueEn) {
       const timeline = buildDialogueTimeline(
         dialogueEn,
@@ -2570,15 +2938,138 @@ export const animateSceneAction = authActionClient
       video_duration_seconds: parsedInput.durationSeconds ?? 5,
     });
 
-    // 4. Dispatch through the AI registry (default: Kling).
+    // 4. Collect the cast's reference photos. Providers that support
+    //    multi-image natively (Grok Imagine, Kling v1-6 elements via the
+    //    dual-mode adapter) consume them directly. Providers that don't
+    //    trigger a Nano Banana fallback below — we bake the identities
+    //    into the keyframe BEFORE animating so the engine sees the right
+    //    faces even though it can't accept refs as a separate field.
+    const castWithPhotos = (omni.slots ?? [])
+      .filter((s) => s.kind === 'element')
+      .map((s) => characters.find((c) => c.id === s.refId))
+      .filter(
+        (c): c is (typeof characters)[number] => Boolean(c && c.imageUrl),
+      );
+    const castReferenceUrls = castWithPhotos.map(
+      (c) => c.imageUrl as string,
+    );
+
+    const provider = earlyProvider;
+
+    // 4b. FALLBACK : when the picked provider declares it does NOT support
+    //     reference images natively, run an upstream Nano Banana edit to
+    //     compose a keyframe that already contains the cast (faces /
+    //     outfits anchored from their catalog photos). This is the
+    //     "couches multi-image" workaround for providers without native
+    //     multi-image support (Kling v3 with KLING_PREFER_V3=true, or any
+    //     future provider).
+    let keyframeUrl: string = scene.start_image_url;
+    let castRefsForProvider: string[] | undefined =
+      castReferenceUrls.length > 0 ? castReferenceUrls : undefined;
+    let labelledRefsForProvider:
+      | Array<{
+          url: string;
+          label: string;
+          kind: 'character' | 'location';
+          libraryElementId?: string;
+        }>
+      | undefined =
+      castWithPhotos.length > 0
+        ? castWithPhotos.map((c) => ({
+            url: c.imageUrl as string,
+            label: c.name,
+            kind: 'character' as const,
+            // When the character has been pushed to the Kling library,
+            // pass its element_id so the Omni provider routes it via
+            // element_list (cached embedding) instead of image_list URL.
+            libraryElementId:
+              (c as { klingElementId?: string | null }).klingElementId ?? undefined,
+          }))
+        : undefined;
+    if (
+      castWithPhotos.length > 0 &&
+      provider.capabilities.supportsReferenceImages === false
+    ) {
+      try {
+        const editor = getImageEditor();
+        const composeInstruction = [
+          'Place the named subjects into THIS scene image, using their reference photos as exact identity anchors (face, hair, outfit).',
+          'Keep the existing decor, lighting, time of day, and overall framing intact.',
+          'Pose / placement should match the action described below — no other people, no extras, no waiters, no bystanders.',
+          '',
+          `Action: ${String(scene.action ?? '').trim() || '(see camera plan)'}`,
+          `Camera plan: ${String(scene.action_plan ?? '').trim() || '(none)'}`,
+        ].join('\n');
+        const composed = await editor.edit({
+          imageUrl: scene.start_image_url,
+          instruction: composeInstruction,
+          aspectRatio: parsedInput.aspectRatio ?? '9:16',
+          references: castWithPhotos.map((c) => ({
+            imageUrl: c.imageUrl as string,
+            label: c.name,
+            description:
+              c.description.trim().length > 0
+                ? c.description.trim().slice(0, 120)
+                : 'Personnage du projet (réf. visuelle)',
+            role: 'identity' as const,
+          })),
+        });
+        keyframeUrl = composed.imageUrl;
+        // The provider can't use refs separately — drop them so the
+        // adapter sticks to single-image mode with the enriched frame.
+        castRefsForProvider = undefined;
+        labelledRefsForProvider = undefined;
+        // Persist the composed keyframe as a new "start" variant so the
+        // user sees what was actually fed to the video engine.
+        try {
+          const { data: existingRow } = await supabase
+            .from('scenes')
+            // biome-ignore lint/suspicious/noExplicitAny: per-frame col
+            .select('start_image_variants' as any)
+            .eq('id', parsedInput.sceneId)
+            .maybeSingle();
+          // biome-ignore lint/suspicious/noExplicitAny: untyped row
+          const prior: any[] = Array.isArray(
+            (existingRow as any)?.start_image_variants,
+          )
+            ? (existingRow as any).start_image_variants
+            : [];
+          const merged = [
+            { url: keyframeUrl, createdAt: Date.now() },
+            ...prior.filter((v) => v?.url !== keyframeUrl),
+          ].slice(0, 12);
+          await updateSceneImage(supabase, parsedInput.sceneId, {
+            start_image_variants: merged,
+            start_image_url: keyframeUrl,
+            start_image_status: 'ready',
+            start_image_error: null,
+          });
+          console.log(
+            `[animate] keyframe pre-composed (provider ${provider.id} doesn't support refs) with ${castWithPhotos.length} cast ref(s):`,
+            castWithPhotos.map((c) => c.name).join(', '),
+          );
+        } catch (persistErr) {
+          console.warn('[animate] failed to persist pre-composed keyframe:', persistErr);
+        }
+      } catch (editErr) {
+        console.warn(
+          '[animate] keyframe pre-composition failed, animating with original:',
+          editErr instanceof Error ? editErr.message : editErr,
+        );
+      }
+    }
+
+    // 5. Dispatch through the AI registry (default: Kling).
+    //    Each adapter is responsible for translating its inputs into the
+    //    shape its provider expects (e.g. data URL → HTTPS upload for
+    //    Seedance / BytePlus ARK). The orchestrator stays provider-agnostic.
     let result;
     try {
-      const provider = getVideoProvider(
-        parsedInput.provider as VideoProviderId | undefined,
-      );
       result = await provider.animate({
-        imageUrl: scene.start_image_url,
+        imageUrl: keyframeUrl,
         endImageUrl: scene.end_image_url ?? undefined,
+        referenceImageUrls: castRefsForProvider,
+        references: labelledRefsForProvider,
         motionPrompt,
         durationSeconds: parsedInput.durationSeconds ?? 5,
         aspectRatio: parsedInput.aspectRatio ?? '9:16',
@@ -2717,10 +3208,9 @@ export const animateEpisodeAction = authActionClient
           // — same reasoning : the translator drops Markdown headers and
           // sometimes annotates tokens with names, both of which break the
           // post-translation pass).
-          const omniPromptForVideoFr = denormalizeOmniForVideo(
-            omni.prompt,
-            omni.slots,
-          );
+          const omniPromptForVideoFr = provider.capabilities.supportsOmniGrammar
+            ? omni.prompt
+            : denormalizeOmniForVideo(omni.prompt, omni.slots);
           const [omniPromptForVideo, dialogueEn] = await Promise.all([
             translateToEnglish(translator, omniPromptForVideoFr),
             dialogueRawFr
@@ -2733,6 +3223,19 @@ export const animateEpisodeAction = authActionClient
           const openingBeat = Number(scene.opening_beat_seconds ?? 0) || 0;
           const closingBeat = Number(scene.closing_beat_seconds ?? 0) || 0;
           const motionParts: string[] = [omniPromptForVideo];
+
+          // Same cast-lock clause as in animateSceneAction — keeps Kling /
+          // Grok from inventing strangers when animating each scene.
+          const castNames = (omni.slots ?? [])
+            .filter((s) => s.kind === 'element')
+            .map((s) => s.label);
+          if (castNames.length > 0) {
+            motionParts.push(
+              '',
+              `Cast lock: the people in this video are ONLY ${castNames.join(', ')} — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.`,
+            );
+          }
+
           if (dialogueEn) {
             const timeline = buildDialogueTimeline(dialogueEn, duration, {
               openingBeatSeconds: openingBeat,

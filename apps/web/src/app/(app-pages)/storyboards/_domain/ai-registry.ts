@@ -15,8 +15,10 @@ import 'server-only';
 import type { ImageEditor } from '@/app/(app-pages)/projects/_domain/image-editor';
 import { NanoBananaImageEditor } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-image-editor';
 import { OpenAIImageEditor } from '@/app/(app-pages)/projects/_domain/providers/openai-image-editor';
+import type { VideoElementUploader } from './element-uploader';
 import { GrokImagineVideoGenerator } from './providers/grok-imagine-video-generator';
 import { KlingOfficialApiClient } from './providers/kling/kling-api-client';
+import { KlingElementUploader } from './providers/kling/kling-element-uploader';
 import { KlingV16VideoGenerator } from './providers/kling/kling-v1-6-video-generator';
 import { KlingV3OmniVideoGenerator } from './providers/kling/kling-v3-omni-video-generator';
 import { KlingV3VideoGenerator } from './providers/kling/kling-v3-video-generator';
@@ -64,6 +66,26 @@ export function getVideoProvider(id?: VideoProviderId): VideoGenerator {
     throw new Error(`Video provider inconnu: ${key}`);
   }
   return provider;
+}
+
+// ---------------------------------------------------------------------------
+// Element library uploaders (DIP — caller depends on VideoElementUploader)
+// ---------------------------------------------------------------------------
+
+const klingElementUploader = new KlingElementUploader(klingOfficial);
+
+export const elementUploaders = {
+  kling: klingElementUploader,
+} as const satisfies Record<string, VideoElementUploader>;
+
+export type ElementUploaderId = keyof typeof elementUploaders;
+
+export function getElementUploader(
+  id: ElementUploaderId = 'kling',
+): VideoElementUploader {
+  const u = elementUploaders[id];
+  if (!u) throw new Error(`Element uploader inconnu: ${id}`);
+  return u;
 }
 
 /** Returns whether the default video provider has credentials set. */

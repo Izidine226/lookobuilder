@@ -69,6 +69,11 @@ export interface AnimateInput {
      *  reference image with the slot tag the prompt mentions, so the
      *  upstream model knows which face goes with which name. */
     slotTag?: string;
+    /** When the catalog row has been uploaded to the provider's library,
+     *  this carries the server-side id (e.g. Kling's element_id). The
+     *  adapter uses it in `element_list[]` instead of re-uploading the
+     *  URL — better identity stability across many generations. */
+    libraryElementId?: string;
   }>;
   /** What should happen on screen — short English sentence. */
   motionPrompt: string;
@@ -99,10 +104,14 @@ export interface AnimateResult {
 export interface VideoCapabilities {
   supportsEndFrame: boolean;
   supportsReferenceImages: boolean;
-  /** Hard cap on `references[]` accepted by the upstream API. Used by the
-   *  caller to truncate / warn before sending. Optional — adapters that
-   *  don't need a cap (or accept arbitrary counts) can omit it. */
-  maxReferenceImages?: number;
+  /** How many reference images the adapter accepts as raw URLs / base64
+   *  (i.e. anything we can pass without prior upload to a provider-side
+   *  asset library). Default 0 = no URL refs. */
+  maxReferenceImagesByUrl?: number;
+  /** How many reference images the adapter accepts as IDs into a
+   *  provider-side library (e.g. Kling `element_list[].element_id`). The
+   *  references must have been uploaded ahead of time. Default 0. */
+  maxReferenceImagesById?: number;
   /** Adapter consumes Omni-grammar prompts (`<<<element_N>>>`,
    *  `<<<image_N>>>`, `<<<voice_N>>>`) verbatim. When false (default),
    *  the caller must denormalise the prompt to plain text first. */

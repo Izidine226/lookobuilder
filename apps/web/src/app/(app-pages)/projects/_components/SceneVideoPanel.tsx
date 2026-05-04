@@ -21,6 +21,22 @@ interface ProviderOption {
   resolutions: readonly string[];
   /** [min, max] in seconds — drives which duration chips are clickable. */
   durationRange: readonly [number, number];
+  /** Reference-image capability — used to render a hint under the picker
+   *  so the user knows whether the chosen provider will see the cast
+   *  photos as raw URLs or only via Kling-library element_ids. */
+  maxReferenceImagesByUrl?: number;
+  maxReferenceImagesById?: number;
+}
+
+/** Short suffix appended to each option label so the user sees, in the
+ *  dropdown itself, how the provider consumes cast / décor photos. */
+function describeReferenceCapability(p: ProviderOption): string {
+  const url = p.maxReferenceImagesByUrl ?? 0;
+  const id = p.maxReferenceImagesById ?? 0;
+  if (url === 0 && id === 0) return 'sans réfs';
+  if (url > 0 && id === 0) return `${url} réfs URL`;
+  if (url === 0 && id > 0) return `${id} réfs (Kling library)`;
+  return `${url} URL + ${id} library`;
 }
 import { Label } from '@/components/ui/label';
 import Image from 'next/image';
@@ -32,6 +48,7 @@ import {
   Captions,
   ChevronDown,
   ChevronUp,
+  Download,
   Film,
   Mic,
   Play,
@@ -45,6 +62,7 @@ import { VideoTrimDialog } from './VideoTrimDialog';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { usePollWithBackoff } from '@/hooks/use-poll-with-backoff';
 import { estimateDialogueDuration } from '../_domain/dialogue-duration';
 import {
   findSplitPoint,
@@ -111,8 +129,6 @@ const ALL_DURATIONS = [3, 5, 7, 10, 12, 15] as const;
 const FALLBACK_DURATIONS = [5, 10] as const;
 type DurationSec = number;
 
-const POLL_INTERVAL_MS = 6_000;
-
 /**
  * Phase 2 — animate the validated keyframe via the AI registry's video
  * provider (Kling by default). Mirrors the existing ShotAnimationPanel
@@ -157,13 +173,24 @@ export function SceneVideoPanel({
     }
     setIsGeneratingPlan(true);
     try {
+      // Legacy `cast` field — kept for backwards-compat. Kept narrow to
+      // characters, the catalog field below carries everything else.
       const cast = mentionOptions
         .filter((m) => m.kind === 'character')
         .map((m) => m.name);
+      // Full catalog (characters + locations + photos) so the LLM has
+      // visual context AND a strict allowlist — the @-mentions it emits
+      // are then resolved server-side against this exact list.
+      const catalog = mentionOptions.map((m) => ({
+        name: m.name,
+        kind: m.kind,
+        imageUrl: m.imageUrl ?? undefined,
+      }));
       const res = await generateActionPlanAction({
         action,
         dialogue,
         cast,
+        catalog,
         currentPlan: actionPlan,
         styleId,
         userPrompt: opts.userPrompt,
@@ -252,6 +279,8 @@ export function SceneVideoPanel({
           supportsResolution: p.capabilities.supportedResolutions.length > 0,
           resolutions: p.capabilities.supportedResolutions,
           durationRange: p.capabilities.durationRange,
+          maxReferenceImagesByUrl: p.capabilities.maxReferenceImagesByUrl,
+          maxReferenceImagesById: p.capabilities.maxReferenceImagesById,
         }));
         setProviders(list);
         if (!providerId && list[0]) setProviderId(list[0].id);
@@ -416,52 +445,29 @@ export function SceneVideoPanel({
 
   const isPolling =
     video.status === 'queued' || video.status === 'processing';
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Polling loop — kicks off automatically when status transitions to a
-  // pending state, and stops as soon as the job settles or errors.
-  useEffect(() => {
-    if (!isPolling) {
-      if (pollTimer.current) {
-        clearTimeout(pollTimer.current);
-        pollTimer.current = null;
+  // Backoff polling: 3s → 30s. Cuts request volume ~80% on long-running jobs.
+  usePollWithBackoff({
+    enabled: isPolling,
+    onTick: async () => {
+      const res = await pollSceneVideoAction({ sceneId });
+      if (res?.data) {
+        setVideo((prev) => ({
+          ...prev,
+          status: res.data.status,
+          url: res.data.videoUrl ?? prev.url,
+          jobId: res.data.jobId ?? prev.jobId,
+        }));
       }
-      return;
-    }
-    let cancelled = false;
-    const tick = async () => {
-      if (cancelled) return;
-      try {
-        const res = await pollSceneVideoAction({ sceneId });
-        if (cancelled) return;
-        if (res?.data) {
-          setVideo((prev) => ({
-            ...prev,
-            status: res.data.status,
-            url: res.data.videoUrl ?? prev.url,
-            jobId: res.data.jobId ?? prev.jobId,
-          }));
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setVideo((prev) => ({
-            ...prev,
-            status: 'error',
-            error: err instanceof Error ? err.message : 'Polling échoué',
-          }));
-        }
-      }
-      if (!cancelled && pollTimer.current !== null) {
-        pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
-      }
-    };
-    pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      if (pollTimer.current) clearTimeout(pollTimer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPolling, sceneId]);
+    },
+    onError: (err) => {
+      setVideo((prev) => ({
+        ...prev,
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Polling échoué',
+      }));
+    },
+  });
 
   const animate = async () => {
     if (!hasStartFrame) {
@@ -554,7 +560,7 @@ export function SceneVideoPanel({
               >
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.label}
+                    {p.label} — {describeReferenceCapability(p)}
                   </option>
                 ))}
               </select>
@@ -950,16 +956,22 @@ export function SceneVideoPanel({
                   <span>Pas de découpage</span>
                 )}
               </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setTrimDialogOpen(true)}
-                className="h-7 px-2 text-[11px]"
-              >
-                <Scissors className="mr-1 size-3" />
-                {hasTrim ? 'Modifier le découpage' : 'Découper'}
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setTrimDialogOpen(true)}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  <Scissors className="mr-1 size-3" />
+                  {hasTrim ? 'Modifier le découpage' : 'Découper'}
+                </Button>
+                <DownloadVideoButton
+                  url={video.url}
+                  filename={`scene-${sceneId}.mp4`}
+                />
+              </div>
             </div>
 
             <SubtitleExporter
@@ -1105,6 +1117,61 @@ function StatusBadge({ status }: { status: SceneEditViewVideoState['status'] }) 
     >
       {label}
     </span>
+  );
+}
+
+/**
+ * Downloads the rendered video to disk. Fetches as a Blob so cross-origin
+ * provider URLs (Kling CDN, etc.) still trigger a real save dialog instead
+ * of navigating away — the `download` attribute alone is ignored when the
+ * response is cross-origin.
+ */
+function DownloadVideoButton({
+  url,
+  filename,
+}: {
+  url: string;
+  filename: string;
+}) {
+  const [downloading, setDownloading] = useState(false);
+  const handle = async () => {
+    setDownloading(true);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objectUrl);
+      toast.success('Vidéo téléchargée');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Téléchargement échoué');
+    } finally {
+      setDownloading(false);
+    }
+  };
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={handle}
+      disabled={downloading}
+      className="h-7 px-2 text-[11px]"
+      title="Télécharger la vidéo (.mp4)"
+    >
+      {downloading ? (
+        <Spinner className="mr-1 size-3" />
+      ) : (
+        <Download className="mr-1 size-3" />
+      )}
+      Télécharger
+    </Button>
   );
 }
 

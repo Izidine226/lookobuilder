@@ -57,12 +57,25 @@ export class NanoBananaImageEditor implements ImageEditor {
       })
       .join('\n\n');
 
+    // When at least one IDENTITY ref is present, lock the cast: the model
+    // must NOT introduce extra people beyond those named (test report
+    // 2026-04-30 — strangers appearing in the output even when the source
+    // had only the project's two characters).
+    const identityNames = refs
+      .filter((r) => r.role === 'identity')
+      .map((r) => r.label);
+    const castLockClause =
+      identityNames.length > 0
+        ? `Cast lock: the output may ONLY contain the named subjects whose IDENTITY refs follow (${identityNames.join(', ')}) plus the people already visible in Image 1. Do NOT invent new persons, do NOT add waiters / strangers / bystanders that were not in the source. Same number of people as the source unless the instruction explicitly asks otherwise.`
+        : '';
+
     const prompt = [
       'You are editing the FIRST image (Image 1) — the source. Output a single edited image, same aspect ratio.',
       `Output aspect ratio (mandatory): ${aspect}.`,
       refs.length > 0
         ? 'Reference images that follow Image 1 are visual anchors. EACH reference has a typed directive telling you what to copy and what to ignore. RESPECT THE TYPING STRICTLY — when a reference is tagged "POSE only", do NOT copy clothing, props, other characters, or background from it.'
         : '',
+      castLockClause,
       refs.length > 0
         ? `Legend:\nImage 1: source scene to edit (everything not explicitly overridden by the instruction below stays from this image).\n\n${refLegend}`
         : '',

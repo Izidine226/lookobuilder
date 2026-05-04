@@ -41,6 +41,7 @@ export class KlingOfficialApiClient implements KlingApiClient {
   async post(path: string, body: Record<string, unknown>): Promise<any> {
     this.assertConfigured();
     const token = await this.signJwt();
+    console.log(`[Kling] POST ${path}`, redactBody(body));
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: 'POST',
       headers: {
@@ -51,9 +52,16 @@ export class KlingOfficialApiClient implements KlingApiClient {
     });
     if (!res.ok) {
       const errText = await safeText(res);
+      console.error(`[Kling] POST ${path} → ${res.status}`, errText);
       throw new Error(`Kling POST ${path} failed (${res.status}): ${errText}`);
     }
-    return res.json();
+    const json = await res.json();
+    console.log(`[Kling] POST ${path} → ${res.status}`, {
+      task_id: json?.data?.task_id ?? json?.task_id,
+      code: json?.code,
+      message: json?.message,
+    });
+    return json;
   }
 
   // biome-ignore lint/suspicious/noExplicitAny: external API JSON
@@ -147,6 +155,23 @@ function base64UrlEncode(bytes: Uint8Array): string {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Trim huge base64 image payloads out of the log so the dev terminal
+ *  stays readable. We only care about endpoint, model_name, image
+ *  counts, and other text fields when debugging. */
+function redactBody(body: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v === 'string' && v.length > 200) {
+      out[k] = `<${v.length} chars>`;
+    } else if (Array.isArray(v)) {
+      out[k] = `<array len=${v.length}>`;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 async function safeText(res: Response): Promise<string> {

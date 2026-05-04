@@ -32,7 +32,10 @@ export class KlingV16VideoGenerator implements VideoGenerator {
   readonly capabilities: VideoCapabilities = {
     supportsEndFrame: true,
     supportsReferenceImages: true,
-    maxReferenceImages: MAX_TOTAL_IMAGES - 1,
+    // image_list accepts URLs / base64 (≤4 incl. keyframe → ≤3 refs).
+    // No element_list support on this endpoint (v1-6 only).
+    maxReferenceImagesByUrl: MAX_TOTAL_IMAGES - 1,
+    maxReferenceImagesById: 0,
     supportsOmniGrammar: false,
     durationRange: [5, 10],
     supportedAspectRatios: ['9:16', '16:9', '1:1'],

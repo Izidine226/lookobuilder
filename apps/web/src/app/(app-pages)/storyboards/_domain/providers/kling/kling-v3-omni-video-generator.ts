@@ -41,10 +41,18 @@ export class KlingV3OmniVideoGenerator implements VideoGenerator {
   readonly capabilities: VideoCapabilities = {
     supportsEndFrame: true,
     supportsReferenceImages: true,
-    maxReferenceImages: MAX_REFS - 1, // refs only, keyframe excluded
+    // image_list accepts URLs (≤7 incl. keyframe → ≤6 refs).
+    // element_list (≤3 from Kling library) is also accepted; the upload
+    // flow isn't shipped yet (extension #4) but the capability is still
+    // advertised so the UI can hint at it.
+    maxReferenceImagesByUrl: MAX_REFS - 1,
+    maxReferenceImagesById: 3,
     supportsOmniGrammar: true,
     supportsVideoReference: true,
-    supportsMultiShot: true,
+    // multi_shot + multi_prompt advertised by the API but not yet
+    // composed by this adapter (caller passes a single motionPrompt).
+    // Flip to true when extension #1 (multi-shot) ships.
+    supportsMultiShot: false,
     durationRange: [3, 15],
     supportedAspectRatios: ['9:16', '16:9', '1:1'],
     supportedResolutions: ['720p', '1080p'],
@@ -58,18 +66,37 @@ export class KlingV3OmniVideoGenerator implements VideoGenerator {
   }
 
   async animate(input: AnimateInput): Promise<AnimateResult> {
-    const refs = (input.references ?? []).slice(0, MAX_REFS - 1);
+    // Route each ref to the right Kling slot:
+    //   - ref.libraryElementId set → goes into element_list (cached
+    //     embedding, more stable identity, doesn't burn an image_list slot)
+    //   - otherwise               → goes into image_list as URL ref
+    // Both are capped independently per Kling spec: ≤3 element_list,
+    // ≤6 URL refs (or ≤3 if a video ref is also passed — not the case
+    // here since we don't expose video refs yet).
+    const labelled = (input.references ?? []).slice(0, MAX_REFS - 1);
     const fallbackRefs = input.referenceImageUrls ?? [];
-    const refUrls =
-      refs.length > 0 ? refs.map((r) => r.url) : fallbackRefs.slice(0, MAX_REFS - 1);
 
-    // image_list — keyframe first (type=first_frame), then refs (no type).
-    // End frame, when present, slots in last with type=end_frame. Doc:
-    //   "Currently does not support only the end frame, which means that
-    //    when there is an end frame image, there must be a first frame."
+    const elementRefs: string[] = [];
+    const urlRefs: string[] = [];
+    if (labelled.length > 0) {
+      for (const r of labelled) {
+        if (r.libraryElementId && elementRefs.length < 3) {
+          elementRefs.push(r.libraryElementId);
+        } else {
+          urlRefs.push(r.url);
+        }
+      }
+    } else {
+      urlRefs.push(...fallbackRefs.slice(0, MAX_REFS - 1));
+    }
+
+    // image_list — refs first so Kling's 1-indexed `<<<image_N>>>`
+    // matches the omni-compiler's numbering (image_1 = first ref).
+    // The keyframe sits last with type=first_frame (the doc doesn't
+    // dictate position in the array — only the type flag identifies it).
     const imageList: Array<{ image_url: string; type?: string }> = [
+      ...urlRefs.map((url) => ({ image_url: stripDataUrlPrefix(url) })),
       { image_url: stripDataUrlPrefix(input.imageUrl), type: 'first_frame' },
-      ...refUrls.map((url) => ({ image_url: stripDataUrlPrefix(url) })),
     ];
     if (input.endImageUrl) {
       imageList.push({
@@ -78,15 +105,54 @@ export class KlingV3OmniVideoGenerator implements VideoGenerator {
       });
     }
 
+    // Grammar rewrite — the compiler emits `<<<element_N>>>` for every
+    // character. If the ref ended up in element_list (library-cached),
+    // the tag is already correct — Kling binds it to element_list[N-1].
+    // If it ended up as a URL in image_list, we must rebind to the
+    // sibling `<<<image_N>>>` slot. We split the rewrite per character
+    // index so mixed-mode (some library, some URL) works cleanly.
+    let promptForOmni = input.motionPrompt;
+    if (labelled.length > 0) {
+      labelled.forEach((r, idx) => {
+        const n = idx + 1;
+        if (!r.libraryElementId) {
+          // URL-mode — rebind <<<element_n>>> → <<<image_n>>>
+          promptForOmni = promptForOmni.replace(
+            new RegExp(`<<<element_${n}>>>`, 'g'),
+            `<<<image_${n}>>>`,
+          );
+        }
+        // library-mode — leave <<<element_n>>> intact (binds to element_list)
+      });
+    } else {
+      // No labelled refs at all — we sent everything as URL refs, so
+      // every element_N tag must be rebound to image_N.
+      promptForOmni = promptForOmni.replace(
+        /<<<element_(\d+)>>>/g,
+        '<<<image_$1>>>',
+      );
+    }
+
+    // Kling Omni maps quality via `mode` (std=720p / pro=1080p / 4k).
+    // Honor input.resolution when explicitly set; fall back to env, then
+    // 'pro' as the doc default.
+    const mode =
+      resolutionToMode(input.resolution) ??
+      process.env.KLING_OMNI_MODE ??
+      'pro';
+
     const body: Record<string, unknown> = {
       model_name: process.env.KLING_OMNI_MODEL ?? 'kling-v3-omni',
-      mode: process.env.KLING_OMNI_MODE ?? 'pro',
-      prompt: input.motionPrompt,
+      mode,
+      prompt: promptForOmni,
       duration: String(input.durationSeconds ?? 5),
       aspect_ratio: input.aspectRatio ?? '9:16',
       sound: 'on',
       image_list: imageList,
     };
+    if (elementRefs.length > 0) {
+      body.element_list = elementRefs.map((id) => ({ element_id: id }));
+    }
 
     const json = await this.client.post(ENDPOINT_CREATE, body);
     const taskId: string | undefined = json?.data?.task_id ?? json?.task_id;
@@ -112,4 +178,14 @@ export class KlingV3OmniVideoGenerator implements VideoGenerator {
       error: apiStatus === 'failed' ? data?.task_status_msg : undefined,
     };
   }
+}
+
+/** Map the AnimateInput.resolution hint to Kling Omni's `mode` enum.
+ *  Returns undefined if the caller didn't ask for one in particular. */
+function resolutionToMode(
+  res: '480p' | '720p' | '1080p' | undefined,
+): 'std' | 'pro' | undefined {
+  if (res === '720p') return 'std';
+  if (res === '1080p') return 'pro';
+  return undefined;
 }

@@ -52,12 +52,22 @@ export function EpisodeImageGalleryDialog({
   onOpenChange,
   onPick,
 }: EpisodeImageGalleryDialogProps) {
+  type GalleryFilter =
+    | 'all'
+    | 'start'
+    | 'end'
+    | 'selected'
+    | 'character'
+    | 'location';
+
   const [entries, setEntries] = useState<EpisodeImageEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'start' | 'end' | 'selected'>(
-    targetFrame, // default: same role
-  );
+  const [filter, setFilter] = useState<GalleryFilter>(targetFrame);
   const [picking, setPicking] = useState<string | null>(null);
+  // Render images in pages of 60 — avoids mounting hundreds of <Image> nodes
+  // (and their network probes) when the dialog opens on a long episode.
+  const PAGE_SIZE = 60;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   // Reload when the dialog opens. Cheap (one query) and ensures freshness.
   useEffect(() => {
@@ -84,24 +94,64 @@ export function EpisodeImageGalleryDialog({
     };
   }, [open, sceneId]);
 
+  // Reset pagination whenever the source set or filter changes — otherwise
+  // an "all → start" filter switch could leave a pile of hidden tiles.
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filter, entries]);
+
   const filtered = useMemo(() => {
-    if (filter === 'all') return entries;
-    if (filter === 'selected') return entries.filter((e) => e.isSelected);
-    return entries.filter((e) => e.frame === filter);
+    switch (filter) {
+      case 'all':
+        return entries;
+      case 'selected':
+        return entries.filter((e) => e.origin === 'scene' && e.isSelected);
+      case 'start':
+      case 'end':
+        return entries.filter((e) => e.origin === 'scene' && e.frame === filter);
+      case 'character':
+        return entries.filter((e) => e.origin === 'character');
+      case 'location':
+        return entries.filter((e) => e.origin === 'location');
+      default:
+        return entries;
+    }
   }, [entries, filter]);
 
-  // Group by source scene for legibility.
+  // Group by source: scenes are grouped by sceneId (chronological order),
+  // catalog items collapse into one Personnages and one Lieux section.
   const groups = useMemo(() => {
-    const map = new Map<string, { title: string; index: number; items: EpisodeImageEntry[] }>();
-    for (const e of filtered) {
-      const g = map.get(e.sceneId);
+    type GroupKey = string;
+    type Group = {
+      key: GroupKey;
+      title: string;
+      sortOrder: number; // smaller = first
+      items: EpisodeImageEntry[];
+    };
+    const map = new Map<GroupKey, Group>();
+    for (const e of filtered.slice(0, visibleCount)) {
+      let key: GroupKey;
+      let title: string;
+      let sortOrder: number;
+      if (e.origin === 'character') {
+        key = '__characters__';
+        title = 'Personnages (catalogue)';
+        sortOrder = 1_000_000; // catalog after every scene
+      } else if (e.origin === 'location') {
+        key = '__locations__';
+        title = 'Lieux (catalogue)';
+        sortOrder = 1_000_001;
+      } else {
+        key = e.sceneId ?? 'unknown';
+        title = `Scène ${e.sceneIndex ?? '?'} — ${e.sceneTitle ?? ''}`;
+        sortOrder = e.sceneIndex ?? 0;
+      }
+      const g = map.get(key);
       if (g) g.items.push(e);
-      else map.set(e.sceneId, { title: e.sceneTitle, index: e.sceneIndex, items: [e] });
+      else map.set(key, { key, title, sortOrder, items: [e] });
     }
-    return Array.from(map.entries())
-      .map(([id, v]) => ({ id, ...v }))
-      .sort((a, b) => a.index - b.index);
-  }, [filtered]);
+    return Array.from(map.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+  }, [filtered, visibleCount]);
 
   const onClick = async (url: string) => {
     setPicking(url);
@@ -127,7 +177,7 @@ export function EpisodeImageGalleryDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center gap-2 border-b bg-muted/20 px-6 py-2">
+        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-6 py-2">
           <FilterChip active={filter === 'all'} onClick={() => setFilter('all')}>
             Tout
           </FilterChip>
@@ -142,6 +192,19 @@ export function EpisodeImageGalleryDialog({
             onClick={() => setFilter('selected')}
           >
             Sélectionnées
+          </FilterChip>
+          <span className="mx-1 h-3 w-px bg-border" aria-hidden />
+          <FilterChip
+            active={filter === 'character'}
+            onClick={() => setFilter('character')}
+          >
+            Personnages
+          </FilterChip>
+          <FilterChip
+            active={filter === 'location'}
+            onClick={() => setFilter('location')}
+          >
+            Lieux
           </FilterChip>
           <span className="ml-auto text-[11px] text-muted-foreground">
             {filtered.length} image{filtered.length > 1 ? 's' : ''}
@@ -161,49 +224,84 @@ export function EpisodeImageGalleryDialog({
           ) : (
             <div className="space-y-5">
               {groups.map((g) => (
-                <section key={g.id} className="space-y-2">
+                <section key={g.key} className="space-y-2">
                   <h3 className="text-xs font-medium text-muted-foreground">
-                    Scène {g.index} —{' '}
-                    <span className="text-foreground">{g.title}</span>
+                    {g.title}
                   </h3>
                   <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5">
                     {g.items.map((e) => {
                       const isPicking = picking === e.url;
+                      // Catalog (character / location) cards swap the
+                      // Départ/Arrivée badge for an origin badge and use a
+                      // square aspect ratio (most catalog photos are
+                      // portrait-ish but not 9:16). Scene frames keep 9:16.
+                      const isCatalog =
+                        e.origin === 'character' || e.origin === 'location';
+                      const badgeLabel =
+                        e.origin === 'character'
+                          ? 'Perso'
+                          : e.origin === 'location'
+                            ? 'Lieu'
+                            : e.frame === 'start'
+                              ? 'Départ'
+                              : 'Arrivée';
+                      const badgeColor =
+                        e.origin === 'character'
+                          ? 'bg-emerald-500/80'
+                          : e.origin === 'location'
+                            ? 'bg-amber-500/80'
+                            : e.frame === 'start'
+                              ? 'bg-blue-500/80'
+                              : 'bg-purple-500/80';
+                      const altLabel = isCatalog
+                        ? `${e.catalogName ?? badgeLabel}`
+                        : `${e.frame} — scène ${e.sceneIndex ?? '?'}`;
                       return (
                         <button
-                          key={`${e.sceneId}-${e.frame}-${e.url.slice(0, 32)}`}
+                          key={`${e.origin}-${e.sceneId ?? e.catalogId ?? ''}-${e.frame ?? ''}-${e.url.slice(0, 32)}`}
                           type="button"
                           onClick={() => onClick(e.url)}
                           disabled={picking !== null}
                           className={cn(
-                            'group relative aspect-[9/16] overflow-hidden rounded-md border-2 bg-muted transition',
+                            'group relative overflow-hidden rounded-md border-2 bg-muted transition',
+                            isCatalog ? 'aspect-square' : 'aspect-[9/16]',
                             e.isSelected
                               ? 'border-primary/60'
                               : 'border-transparent hover:border-muted-foreground/40',
                             picking !== null && !isPicking && 'opacity-50',
                           )}
-                          title={`Réutiliser comme image ${
-                            targetFrame === 'start' ? "de départ" : "d'arrivée"
-                          }`}
+                          title={
+                            isCatalog
+                              ? `Utiliser ${e.catalogName ?? 'cette référence'} comme image ${
+                                  targetFrame === 'start' ? 'de départ' : "d'arrivée"
+                                } / référence`
+                              : `Réutiliser comme image ${
+                                  targetFrame === 'start' ? 'de départ' : "d'arrivée"
+                                }`
+                          }
                         >
                           <Image
                             src={e.url}
-                            alt={`${e.frame} — scène ${e.sceneIndex}`}
+                            alt={altLabel}
                             fill
                             sizes="(max-width: 640px) 33vw, 200px"
                             className="object-cover"
                             unoptimized
+                            loading="lazy"
                           />
                           <span
                             className={cn(
-                              'absolute left-1 top-1 rounded px-1 text-[9px] uppercase tracking-wide',
-                              e.frame === 'start'
-                                ? 'bg-blue-500/80 text-white'
-                                : 'bg-purple-500/80 text-white',
+                              'absolute left-1 top-1 rounded px-1 text-[9px] uppercase tracking-wide text-white',
+                              badgeColor,
                             )}
                           >
-                            {e.frame === 'start' ? 'Départ' : 'Arrivée'}
+                            {badgeLabel}
                           </span>
+                          {isCatalog && e.catalogName && (
+                            <span className="absolute inset-x-0 bottom-0 truncate bg-background/80 px-1 py-0.5 text-[10px] backdrop-blur">
+                              @{e.catalogName}
+                            </span>
+                          )}
                           {e.isSelected && (
                             <span className="absolute right-1 top-1 inline-flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground shadow">
                               <Check className="size-3" />
@@ -220,6 +318,17 @@ export function EpisodeImageGalleryDialog({
                   </div>
                 </section>
               ))}
+              {visibleCount < filtered.length && (
+                <div className="flex justify-center pt-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+                  >
+                    Voir plus ({filtered.length - visibleCount} restantes)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>

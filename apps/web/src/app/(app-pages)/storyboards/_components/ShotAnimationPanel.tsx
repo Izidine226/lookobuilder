@@ -10,8 +10,9 @@ import {
   pollShotAnimationAction,
 } from '@/data/user/animate-shot';
 import { AlertCircle, Film, Play } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { usePollWithBackoff } from '@/hooks/use-poll-with-backoff';
 import type { Shot, ShotVideo } from '../_domain/types';
 
 interface ProviderOption {
@@ -27,7 +28,6 @@ interface ShotAnimationPanelProps {
   onVideoPatch: (patch: Partial<ShotVideo>) => void;
 }
 
-const POLL_INTERVAL_MS = 6_000;
 
 /**
  * Image-to-video for the shot's selected variant.
@@ -88,51 +88,26 @@ export function ShotAnimationPanel({
   const isPolling =
     shot.video.status === 'queued' || shot.video.status === 'processing';
 
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Start polling when the shot transitions into queued/processing.
-  useEffect(() => {
-    if (!isPolling) {
-      if (pollTimer.current) {
-        clearTimeout(pollTimer.current);
-        pollTimer.current = null;
+  // Backoff polling: 3s → 30s. Cuts request volume ~80% on long-running jobs.
+  usePollWithBackoff({
+    enabled: isPolling,
+    onTick: async () => {
+      const res = await pollShotAnimationAction({ shotId: shot.id });
+      if (res?.data) {
+        onVideoPatch({
+          status: res.data.status,
+          url: res.data.videoUrl ?? null,
+          jobId: res.data.jobId ?? null,
+        });
       }
-      return;
-    }
-
-    let cancelled = false;
-    const tick = async () => {
-      if (cancelled) return;
-      try {
-        const res = await pollShotAnimationAction({ shotId: shot.id });
-        if (cancelled) return;
-        if (res?.data) {
-          onVideoPatch({
-            status: res.data.status,
-            url: res.data.videoUrl ?? null,
-            jobId: res.data.jobId ?? null,
-          });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          onVideoPatch({
-            status: 'error',
-            error: err instanceof Error ? err.message : 'Polling échoué',
-          });
-        }
-      }
-      if (!cancelled && (shot.video.status === 'queued' || shot.video.status === 'processing')) {
-        pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
-      }
-    };
-
-    pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      if (pollTimer.current) clearTimeout(pollTimer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPolling, shot.id]);
+    },
+    onError: (err) => {
+      onVideoPatch({
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Polling échoué',
+      });
+    },
+  });
 
   const animate = async () => {
     if (!hasSelection) {

@@ -78,11 +78,45 @@ export function buildDialogueTimeline(
 
   if (lines.length === 0) return null;
 
-  // Parse each line into speaker + utterance.
+  // Parse each line into speaker + utterance. We accept several
+  // separators because the translator (FR → EN) does NOT preserve the
+  // original "Name — text" dash format reliably: it sometimes converts
+  // it to "Name says: text", "Name: text" or strips the dash entirely.
+  // Without a robust parser, every speaker becomes null and the model
+  // lip-syncs the dialogue to whichever character it picks at random
+  // (test report 2026-04-30 — wrong character voiced).
+  //
+  // Patterns recognized, in priority order:
+  //   1. Name — text   (FR canonical)
+  //   2. Name – text   / Name - text
+  //   3. Name says: text / Name replies: text / Name continues: text
+  //      (English variants the translator produces)
+  //   4. Name: text   (last fallback — colon)
+  // Whatever's BEFORE the separator is treated as the speaker, after as
+  // the utterance. We also strip surrounding quotes / parens from the
+  // utterance so "(To server) X" becomes "(To server) X" but not
+  // wrapped in extra quotes from the model.
+  const SPEAKER_PATTERNS: RegExp[] = [
+    // dash variants — em/en/hyphen with optional spaces
+    /^([\p{L}][\p{L}\p{N}_'\- ]{0,40}?)\s*[—–\-]\s*(.+)$/u,
+    // "Name says:" / "Name replies:" / "Name continues:" / "Name shouts:" …
+    /^([\p{L}][\p{L}\p{N}_'\- ]{0,40}?)\s+(?:says?|replies?|continues?|answers?|shouts?|whispers?|adds?|asks?|tells?\s+\w+|responds?)\s*:?\s*[:"«]?\s*(.+?)["»]?\s*$/iu,
+    // "Name:" (last resort — colon-only)
+    /^([\p{L}][\p{L}\p{N}_'\- ]{0,40}?)\s*:\s*(.+)$/u,
+  ];
+
   const parsed = lines.map((line, i) => {
-    const m = line.match(/^([^—–\-]+?)\s*[—–\-]\s*(.+)$/);
-    const speaker = m ? m[1].trim() : null;
-    const utterance = (m ? m[2] : line).trim().replace(/^["«]|["»]$/g, '');
+    let speaker: string | null = null;
+    let utterance = line;
+    for (const pat of SPEAKER_PATTERNS) {
+      const m = line.match(pat);
+      if (m) {
+        speaker = m[1].trim();
+        utterance = m[2].trim();
+        break;
+      }
+    }
+    utterance = utterance.replace(/^["«](.*)["»]$/u, '$1').trim();
     const syllables = utterance
       .split(/\s+/)
       .filter(Boolean)

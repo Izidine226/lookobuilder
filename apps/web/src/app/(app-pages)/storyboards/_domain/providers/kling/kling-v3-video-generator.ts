@@ -30,8 +30,15 @@ export class KlingV3VideoGenerator implements VideoGenerator {
   readonly label = 'Kling v3 (single image)';
   readonly capabilities: VideoCapabilities = {
     supportsEndFrame: true,
-    supportsReferenceImages: false,
-    maxReferenceImages: 0,
+    // The endpoint accepts element_list (≤3 element_id from Kling
+    // library) and voice_list. The library-upload flow isn't shipped
+    // yet (extension #4) — until then no element_id is passed and refs
+    // effectively don't reach Kling. The capability still advertises 3
+    // ById so the UI can show "needs Kling library upload" instead of
+    // pretending the provider has no reference support at all.
+    supportsReferenceImages: true,
+    maxReferenceImagesByUrl: 0,
+    maxReferenceImagesById: 3,
     supportsOmniGrammar: false,
     durationRange: [5, 15],
     supportedAspectRatios: ['9:16', '16:9', '1:1'],

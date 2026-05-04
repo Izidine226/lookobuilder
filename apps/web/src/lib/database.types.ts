@@ -40,6 +40,8 @@ export type Database = {
           description: string
           id: string
           image_url: string | null
+          kling_element_id: number | null
+          kling_element_synced_at: string | null
           name: string
           owner_id: string | null
           series_id: string
@@ -50,6 +52,8 @@ export type Database = {
           description?: string
           id?: string
           image_url?: string | null
+          kling_element_id?: number | null
+          kling_element_synced_at?: string | null
           name: string
           owner_id?: string | null
           series_id: string
@@ -60,6 +64,8 @@ export type Database = {
           description?: string
           id?: string
           image_url?: string | null
+          kling_element_id?: number | null
+          kling_element_synced_at?: string | null
           name?: string
           owner_id?: string | null
           series_id?: string
@@ -196,6 +202,8 @@ export type Database = {
           description: string
           id: string
           image_url: string | null
+          kling_element_id: number | null
+          kling_element_synced_at: string | null
           name: string
           owner_id: string | null
           series_id: string
@@ -206,6 +214,8 @@ export type Database = {
           description?: string
           id?: string
           image_url?: string | null
+          kling_element_id?: number | null
+          kling_element_synced_at?: string | null
           name: string
           owner_id?: string | null
           series_id: string
@@ -216,6 +226,8 @@ export type Database = {
           description?: string
           id?: string
           image_url?: string | null
+          kling_element_id?: number | null
+          kling_element_synced_at?: string | null
           name?: string
           owner_id?: string | null
           series_id?: string
@@ -406,11 +418,18 @@ export type Database = {
       scenes: {
         Row: {
           action: string
+          action_plan: string
           audio_error: string | null
           audio_status: Database["public"]["Enums"]["scene_audio_status"]
           audio_url: string | null
+          closing_beat_seconds: number
           created_at: string
           dialogue: string
+          end_image_error: string | null
+          end_image_hint: string
+          end_image_status: Database["public"]["Enums"]["scene_image_status"]
+          end_image_url: string | null
+          end_image_variants: Json
           episode_id: string
           id: string
           image_error: string | null
@@ -419,27 +438,42 @@ export type Database = {
           image_url: string | null
           image_variants: Json
           location_id: string | null
+          opening_beat_seconds: number
           order_index: number
           owner_id: string | null
           script: string
           series_id: string
+          start_image_error: string | null
+          start_image_hint: string
+          start_image_status: Database["public"]["Enums"]["scene_image_status"]
+          start_image_url: string | null
+          start_image_variants: Json
           title: string
           updated_at: string
           video_duration_seconds: number | null
+          video_end_seconds: number | null
           video_error: string | null
           video_job_id: string | null
           video_provider: string | null
+          video_start_seconds: number | null
           video_status: Database["public"]["Enums"]["shot_video_status"]
           video_url: string | null
           voice_id: string | null
         }
         Insert: {
           action?: string
+          action_plan?: string
           audio_error?: string | null
           audio_status?: Database["public"]["Enums"]["scene_audio_status"]
           audio_url?: string | null
+          closing_beat_seconds?: number
           created_at?: string
           dialogue?: string
+          end_image_error?: string | null
+          end_image_hint?: string
+          end_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          end_image_url?: string | null
+          end_image_variants?: Json
           episode_id: string
           id?: string
           image_error?: string | null
@@ -448,27 +482,42 @@ export type Database = {
           image_url?: string | null
           image_variants?: Json
           location_id?: string | null
+          opening_beat_seconds?: number
           order_index?: number
           owner_id?: string | null
           script?: string
           series_id: string
+          start_image_error?: string | null
+          start_image_hint?: string
+          start_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          start_image_url?: string | null
+          start_image_variants?: Json
           title?: string
           updated_at?: string
           video_duration_seconds?: number | null
+          video_end_seconds?: number | null
           video_error?: string | null
           video_job_id?: string | null
           video_provider?: string | null
+          video_start_seconds?: number | null
           video_status?: Database["public"]["Enums"]["shot_video_status"]
           video_url?: string | null
           voice_id?: string | null
         }
         Update: {
           action?: string
+          action_plan?: string
           audio_error?: string | null
           audio_status?: Database["public"]["Enums"]["scene_audio_status"]
           audio_url?: string | null
+          closing_beat_seconds?: number
           created_at?: string
           dialogue?: string
+          end_image_error?: string | null
+          end_image_hint?: string
+          end_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          end_image_url?: string | null
+          end_image_variants?: Json
           episode_id?: string
           id?: string
           image_error?: string | null
@@ -477,16 +526,24 @@ export type Database = {
           image_url?: string | null
           image_variants?: Json
           location_id?: string | null
+          opening_beat_seconds?: number
           order_index?: number
           owner_id?: string | null
           script?: string
           series_id?: string
+          start_image_error?: string | null
+          start_image_hint?: string
+          start_image_status?: Database["public"]["Enums"]["scene_image_status"]
+          start_image_url?: string | null
+          start_image_variants?: Json
           title?: string
           updated_at?: string
           video_duration_seconds?: number | null
+          video_end_seconds?: number | null
           video_error?: string | null
           video_job_id?: string | null
           video_provider?: string | null
+          video_start_seconds?: number | null
           video_status?: Database["public"]["Enums"]["shot_video_status"]
           video_url?: string | null
           voice_id?: string | null

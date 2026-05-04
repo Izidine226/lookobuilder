@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import {
+  enhanceImagePromptAction,
   generateSceneImagesAction,
   importSceneImageAction,
   selectSceneImageAction,
@@ -100,6 +101,8 @@ export function SceneImagePanel({
   const [isGenerating, setIsGenerating] = useState(false);
   const [hint, setHint] = useState(initialImage.hint ?? '');
   const [isImporting, setIsImporting] = useState(false);
+  const [isEnhancing, setIsEnhancing] = useState(false);
+  const canEnhance = Boolean(image.selectedUrl) && !isEnhancing && !isGenerating;
   const fileRef = useRef<HTMLInputElement>(null);
   const blocked = missingReferences.length > 0;
 
@@ -274,6 +277,36 @@ export function SceneImagePanel({
       toast.error(err instanceof Error ? err.message : 'Échec');
     } finally {
       setIsImporting(false);
+    }
+  };
+
+  const enhancePrompt = async () => {
+    if (!image.selectedUrl) {
+      toast.error('Sélectionne une variante avant d\'améliorer le prompt.');
+      return;
+    }
+    setIsEnhancing(true);
+    try {
+      const res = await enhanceImagePromptAction({
+        sceneId,
+        frame,
+        userPrompt: hint,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const next = res?.data?.enhancedPrompt?.trim();
+      if (!next) {
+        toast.error('Aucun prompt amélioré renvoyé.');
+        return;
+      }
+      setHint(next);
+      toast.success('Prompt amélioré — relis avant de re-générer.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de l\'amélioration');
+    } finally {
+      setIsEnhancing(false);
     }
   };
 
@@ -459,18 +492,40 @@ export function SceneImagePanel({
             Permet d'itérer sur le rendu (« plus triste », « lumière dorée »,
             « plan large ») sans toucher l'action / dialogue canoniques. */}
         <div className="rounded-md border bg-muted/10 p-3">
-          <Label
-            htmlFor={`scene-image-hint-${frame}`}
-            className="flex items-center gap-1.5 text-xs"
-          >
-            <Sparkles className="size-3 text-primary" />
-            Prompt pour l'IA
-            {hint.trim() && (
-              <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
-                actif
-              </span>
-            )}
-          </Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label
+              htmlFor={`scene-image-hint-${frame}`}
+              className="flex items-center gap-1.5 text-xs"
+            >
+              <Sparkles className="size-3 text-primary" />
+              Prompt pour l'IA
+              {hint.trim() && (
+                <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                  actif
+                </span>
+              )}
+            </Label>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={enhancePrompt}
+              disabled={!canEnhance}
+              title={
+                image.selectedUrl
+                  ? 'L\'IA analyse l\'image sélectionnée et réécrit ton prompt avec les positions exactes des personnages'
+                  : 'Sélectionne une variante d\'abord'
+              }
+              className="h-7 px-2 text-[11px]"
+            >
+              {isEnhancing ? (
+                <Spinner className="mr-1 size-3" />
+              ) : (
+                <Wand2 className="mr-1 size-3" />
+              )}
+              Améliorer
+            </Button>
+          </div>
           <MentionTextarea
             id={`scene-image-hint-${frame}`}
             value={hint}
