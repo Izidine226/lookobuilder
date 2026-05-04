@@ -29,6 +29,10 @@ export interface ExtractLastFrameOptions {
    *  short of the reported duration — pulling back a fraction guarantees a
    *  decoded frame. Defaults to 0.05s. */
   endOffsetSeconds?: number;
+  /** Treat the video as if it ended at this timestamp (in seconds). Used
+   *  when the user has set a trim end in the editor — we extract the last
+   *  KEPT frame, not the last frame of the underlying file. */
+  effectiveEndSeconds?: number;
 }
 
 export async function extractLastFrameAsDataUrl(
@@ -74,10 +78,19 @@ export async function extractLastFrameAsDataUrl(
     // last sample within the seek-precision window — taking the first
     // non-black frame from a small ladder is more reliable than trusting
     // a single offset.
+    //
+    // When the caller passes `effectiveEndSeconds` (user-set trim point),
+    // we walk back from THAT instead of the file's duration so we extract
+    // the last frame of the KEPT window.
+    const cap =
+      typeof opts.effectiveEndSeconds === 'number' &&
+      opts.effectiveEndSeconds > 0
+        ? Math.min(opts.effectiveEndSeconds, video.duration)
+        : video.duration;
     const offsets = [endOffset, 0.2, 0.5, 1.0, 1.5];
     for (let i = 0; i < offsets.length; i++) {
       const o = offsets[i];
-      const seekTo = Math.max(0, video.duration - o);
+      const seekTo = Math.max(0, cap - o);
       await seekVideo(video, seekTo);
       await waitForFrameReady(video);
       const canvas = drawVideoToCanvas(video, { maxDimension });

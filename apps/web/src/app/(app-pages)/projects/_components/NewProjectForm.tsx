@@ -4,16 +4,22 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
 import { Slider } from '@/components/ui/slider';
 import { Spinner } from '@/components/ui/spinner';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { createProjectAction } from '@/data/user/projects';
-import { MapPin, Sparkles, Users } from 'lucide-react';
+import { MapPin, Pencil, Sparkles, Users } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { geminiStoryDecomposer } from '../_domain/gemini-story-decomposer';
-import type { StoryDecomposition } from '../_domain/story-decomposer';
+import type { SceneDraft, StoryDecomposition } from '../_domain/story-decomposer';
 import { DialogueModeToggle } from './DialogueModeToggle';
 
 /**
@@ -58,6 +64,17 @@ export function NewProjectForm() {
     } finally {
       setIsDecomposing(false);
     }
+  };
+
+  const updateScene = (index: number, next: SceneDraft) => {
+    setDecomposition((prev) =>
+      prev
+        ? {
+            ...prev,
+            scenes: prev.scenes.map((s, i) => (i === index ? next : s)),
+          }
+        : prev,
+    );
   };
 
   const createProject = () => {
@@ -165,8 +182,17 @@ export function NewProjectForm() {
               {decomposition.scenes.map((s, i) => (
                 <li
                   key={`${s.title}-${i}`}
-                  className="rounded-md border bg-muted/10 p-3"
+                  className="relative rounded-md border bg-muted/10 p-3 pr-10"
                 >
+                  <SceneEditor
+                    scene={s}
+                    index={i}
+                    title={title}
+                    story={story}
+                    allScenes={decomposition.scenes}
+                    generateDialogues={autoDialogues}
+                    onChange={(next) => updateScene(i, next)}
+                  />
                   <p className="text-sm font-medium">
                     {i + 1}. {s.title}
                   </p>
@@ -246,6 +272,162 @@ export function NewProjectForm() {
         </>
       )}
     </div>
+  );
+}
+
+function SceneEditor({
+  scene,
+  index,
+  title,
+  story,
+  allScenes,
+  generateDialogues,
+  onChange,
+}: {
+  scene: SceneDraft;
+  index: number;
+  title: string;
+  story: string;
+  allScenes: SceneDraft[];
+  generateDialogues: boolean;
+  onChange: (next: SceneDraft) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(scene.title);
+  const [draftScript, setDraftScript] = useState(scene.script);
+  const [feedback, setFeedback] = useState('');
+  const [isRefining, setIsRefining] = useState(false);
+
+  const onOpenChange = (next: boolean) => {
+    if (next) {
+      setDraftTitle(scene.title);
+      setDraftScript(scene.script);
+      setFeedback('');
+    }
+    setOpen(next);
+  };
+
+  const saveManual = () => {
+    if (!draftTitle.trim() || !draftScript.trim()) {
+      return toast.error('Titre et script requis.');
+    }
+    onChange({
+      ...scene,
+      title: draftTitle.trim(),
+      script: draftScript.trim(),
+      action: draftScript.trim(),
+    });
+    toast.success('Scène mise à jour');
+    setOpen(false);
+  };
+
+  const refineWithAi = async () => {
+    if (feedback.trim().length < 3) {
+      return toast.error('Décris ce qui ne va pas.');
+    }
+    setIsRefining(true);
+    try {
+      const next = await geminiStoryDecomposer.refineScene({
+        title,
+        story,
+        scenes: allScenes,
+        sceneIndex: index,
+        feedback: feedback.trim(),
+        generateDialogues,
+      });
+      onChange(next);
+      toast.success('Scène réécrite');
+      setOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Itération échouée');
+    } finally {
+      setIsRefining(false);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Modifier la scène ${index + 1}`}
+          className="absolute right-2 top-2 rounded p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+        >
+          <Pencil className="size-3.5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[380px] p-3">
+        <Tabs defaultValue="manual">
+          <TabsList className="grid grid-cols-2">
+            <TabsTrigger value="manual">Manuel</TabsTrigger>
+            <TabsTrigger value="ai">
+              <Sparkles className="mr-1 size-3" /> IA
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="manual" className="space-y-2 pt-3">
+            <div className="space-y-1">
+              <Label htmlFor={`scene-title-${index}`} className="text-xs">
+                Titre
+              </Label>
+              <Input
+                id={`scene-title-${index}`}
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`scene-script-${index}`} className="text-xs">
+                Script
+              </Label>
+              <Textarea
+                id={`scene-script-${index}`}
+                value={draftScript}
+                onChange={(e) => setDraftScript(e.target.value)}
+                rows={6}
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button size="sm" type="button" onClick={saveManual}>
+                Enregistrer
+              </Button>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="ai" className="space-y-2 pt-3">
+            <Label htmlFor={`scene-feedback-${index}`} className="text-xs">
+              Qu'est-ce qui ne va pas ?
+            </Label>
+            <Textarea
+              id={`scene-feedback-${index}`}
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              placeholder="Ex: à l'aéroport on contrôle le visa à l'arrivée, on ne le demande pas au comptoir."
+              rows={5}
+              disabled={isRefining}
+            />
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                type="button"
+                onClick={refineWithAi}
+                disabled={isRefining}
+              >
+                {isRefining ? (
+                  <>
+                    <Spinner className="mr-1 size-3" /> Réécriture…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="mr-1 size-3" /> Réécrire la scène
+                  </>
+                )}
+              </Button>
+            </div>
+          </TabsContent>
+        </Tabs>
+      </PopoverContent>
+    </Popover>
   );
 }
 

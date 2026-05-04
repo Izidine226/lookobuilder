@@ -7,10 +7,37 @@ import {
   animateSceneAction,
   generateActionPlanAction,
   pollSceneVideoAction,
+  setSceneVideoTrimAction,
   splitSceneAction,
   updateSceneAction,
   type SceneEditViewVideoState,
 } from '@/data/user/scenes';
+import { listVideoProvidersAction } from '@/data/user/animate-shot';
+
+interface ProviderOption {
+  id: string;
+  label: string;
+  supportsResolution: boolean;
+  resolutions: readonly string[];
+  /** [min, max] in seconds — drives which duration chips are clickable. */
+  durationRange: readonly [number, number];
+  /** Reference-image capability — used to render a hint under the picker
+   *  so the user knows whether the chosen provider will see the cast
+   *  photos as raw URLs or only via Kling-library element_ids. */
+  maxReferenceImagesByUrl?: number;
+  maxReferenceImagesById?: number;
+}
+
+/** Short suffix appended to each option label so the user sees, in the
+ *  dropdown itself, how the provider consumes cast / décor photos. */
+function describeReferenceCapability(p: ProviderOption): string {
+  const url = p.maxReferenceImagesByUrl ?? 0;
+  const id = p.maxReferenceImagesById ?? 0;
+  if (url === 0 && id === 0) return 'sans réfs';
+  if (url > 0 && id === 0) return `${url} réfs URL`;
+  if (url === 0 && id > 0) return `${id} réfs (Kling library)`;
+  return `${url} URL + ${id} library`;
+}
 import { Label } from '@/components/ui/label';
 import Image from 'next/image';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
@@ -21,6 +48,7 @@ import {
   Captions,
   ChevronDown,
   ChevronUp,
+  Download,
   Film,
   Mic,
   Play,
@@ -30,9 +58,11 @@ import {
   Square,
   Wand2,
 } from 'lucide-react';
+import { VideoTrimDialog } from './VideoTrimDialog';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { usePollWithBackoff } from '@/hooks/use-poll-with-backoff';
 import { estimateDialogueDuration } from '../_domain/dialogue-duration';
 import {
   findSplitPoint,
@@ -71,12 +101,33 @@ interface SceneVideoPanelProps {
   /** Previous scene id, when one exists — fed to the plan generator as
    *  continuity context so the bridge between cuts can be fixed. */
   previousSceneId?: string | null;
+  /** Silent hold (s) reserved at the start of the scene before the first
+   *  spoken line — prevents brutal scene-to-scene chaining. Controlled by
+   *  the editor so the live timeline + subtitles reflect the value. */
+  openingBeatSeconds: number;
+  onOpeningBeatChange: (next: number) => void;
+  /** Silent hold (s) reserved after the last spoken line. */
+  closingBeatSeconds: number;
+  onClosingBeatChange: (next: number) => void;
+  /** Initial values from the loader, used as the dirty-check baseline so we
+   *  only POST the patch when the user actually edits a beat. */
+  initialOpeningBeatSeconds: number;
+  initialClosingBeatSeconds: number;
 }
 
-const KLING_DURATIONS = [5, 10, 15] as const;
-type KlingDuration = (typeof KLING_DURATIONS)[number];
-
-const POLL_INTERVAL_MS = 6_000;
+/**
+ * Master list of duration chips we'll ever offer. The actual list rendered
+ * depends on the active provider's `capabilities.durationRange` — Kling
+ * caps at 10s, Grok Imagine accepts 1–15s, future providers may differ.
+ *
+ * Why a discrete ladder rather than a free numeric input: the dialogue
+ * timeline / SRT generator + the Kling pricing tiers all assume integer
+ * seconds, and a ladder keeps the UI clickable from a phone too.
+ */
+const ALL_DURATIONS = [3, 5, 7, 10, 12, 15] as const;
+/** Conservative fallback used while the provider list is still loading. */
+const FALLBACK_DURATIONS = [5, 10] as const;
+type DurationSec = number;
 
 /**
  * Phase 2 — animate the validated keyframe via the AI registry's video
@@ -105,6 +156,12 @@ export function SceneVideoPanel({
   compiledAction,
   compiledActionPlan,
   previousSceneId = null,
+  openingBeatSeconds,
+  onOpeningBeatChange,
+  closingBeatSeconds,
+  onClosingBeatChange,
+  initialOpeningBeatSeconds,
+  initialClosingBeatSeconds,
 }: SceneVideoPanelProps) {
   const [briefOpen, setBriefOpen] = useState(false);
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
@@ -116,13 +173,24 @@ export function SceneVideoPanel({
     }
     setIsGeneratingPlan(true);
     try {
+      // Legacy `cast` field — kept for backwards-compat. Kept narrow to
+      // characters, the catalog field below carries everything else.
       const cast = mentionOptions
         .filter((m) => m.kind === 'character')
         .map((m) => m.name);
+      // Full catalog (characters + locations + photos) so the LLM has
+      // visual context AND a strict allowlist — the @-mentions it emits
+      // are then resolved server-side against this exact list.
+      const catalog = mentionOptions.map((m) => ({
+        name: m.name,
+        kind: m.kind,
+        imageUrl: m.imageUrl ?? undefined,
+      }));
       const res = await generateActionPlanAction({
         action,
         dialogue,
         cast,
+        catalog,
         currentPlan: actionPlan,
         styleId,
         userPrompt: opts.userPrompt,
@@ -157,21 +225,107 @@ export function SceneVideoPanel({
   };
   const [video, setVideo] = useState(initialVideo);
   const [submitting, setSubmitting] = useState(false);
+
+  // Persisted trim window. Local copy is updated on save (via the dialog)
+  // so the inline player can clamp playback without a full reload.
+  const [trimStart, setTrimStart] = useState<number | null>(
+    initialVideo.trimStart ?? null,
+  );
+  const [trimEnd, setTrimEnd] = useState<number | null>(
+    initialVideo.trimEnd ?? null,
+  );
+  const [trimDialogOpen, setTrimDialogOpen] = useState(false);
+  // Reset whenever a fresh video lands so we don't carry stale values.
+  useEffect(() => {
+    setTrimStart(initialVideo.trimStart ?? null);
+    setTrimEnd(initialVideo.trimEnd ?? null);
+  }, [initialVideo.url, initialVideo.trimStart, initialVideo.trimEnd]);
+
+  const persistTrim = async (
+    startSeconds: number | null,
+    endSeconds: number | null,
+  ) => {
+    const res = await setSceneVideoTrimAction({
+      sceneId,
+      startSeconds,
+      endSeconds,
+    });
+    if (res?.serverError) {
+      throw new Error(res.serverError);
+    }
+    setTrimStart(startSeconds);
+    setTrimEnd(endSeconds);
+    toast.success('Découpage enregistré');
+  };
+
+  const hasTrim = trimStart !== null || trimEnd !== null;
+
+  // Provider picker — populated from the server (configured providers only).
+  const [providers, setProviders] = useState<ProviderOption[]>([]);
+  const [providerId, setProviderId] = useState<string | undefined>(
+    initialVideo.provider ?? undefined,
+  );
+  const [resolution, setResolution] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await listVideoProvidersAction({});
+        if (cancelled) return;
+        const list = (res?.data ?? []).map((p) => ({
+          id: p.id,
+          label: p.label,
+          supportsResolution: p.capabilities.supportedResolutions.length > 0,
+          resolutions: p.capabilities.supportedResolutions,
+          durationRange: p.capabilities.durationRange,
+          maxReferenceImagesByUrl: p.capabilities.maxReferenceImagesByUrl,
+          maxReferenceImagesById: p.capabilities.maxReferenceImagesById,
+        }));
+        setProviders(list);
+        if (!providerId && list[0]) setProviderId(list[0].id);
+      } catch {
+        // listing is best-effort
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentProvider = providers.find((p) => p.id === providerId);
   // Start frame is mandatory; end frame is optional (Kling animates from
   // the start alone when no tail image is provided).
   const hasStartFrame = Boolean(startImageUrl);
 
+  // Available durations for the active provider — filter the master ladder
+  // to whatever fits its [min, max] range. Until the provider list lands
+  // we fall back to a conservative pair (5/10) so the picker never renders
+  // empty.
+  const availableDurations = useMemo<readonly number[]>(() => {
+    const range = currentProvider?.durationRange;
+    if (!range) return FALLBACK_DURATIONS;
+    const [min, max] = range;
+    return ALL_DURATIONS.filter((d) => d >= min && d <= max);
+  }, [currentProvider]);
+
   // Estimate how long the dialogue takes to speak so the user picks a
-  // matching Kling duration. Recomputed on every keystroke upstream.
+  // matching duration. Recomputed on every keystroke upstream.
   const estimate = useMemo(
     () => estimateDialogueDuration(dialogue ?? ''),
     [dialogue],
   );
-  const [duration, setDuration] = useState<KlingDuration>(
-    KLING_DURATIONS.includes(estimate.recommendedSeconds as KlingDuration)
-      ? (estimate.recommendedSeconds as KlingDuration)
-      : 10,
-  );
+  const [duration, setDuration] = useState<DurationSec>(() => {
+    const reco = estimate.recommendedSeconds;
+    // Pick the smallest available value ≥ recommended — closest fit that
+    // still covers the dialogue. Falls back to the largest if nothing fits.
+    const fit =
+      availableDurations.find((d) => d >= reco) ??
+      availableDurations[availableDurations.length - 1] ??
+      5;
+    return fit;
+  });
 
   // If the dialogue grows past the picked duration, bump the picker to the
   // recommended one — but only if the user hadn't manually overridden.
@@ -180,12 +334,29 @@ export function SceneVideoPanel({
   const [manualOverride, setManualOverride] = useState(false);
   useEffect(() => {
     if (manualOverride) return;
-    const reco = estimate.recommendedSeconds as KlingDuration;
-    if (KLING_DURATIONS.includes(reco) && reco !== duration) {
-      setDuration(reco);
+    const reco = estimate.recommendedSeconds;
+    // Snap to the smallest available duration that covers the recommendation.
+    const fit =
+      availableDurations.find((d) => d >= reco) ??
+      availableDurations[availableDurations.length - 1];
+    if (fit && fit !== duration) {
+      setDuration(fit);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [estimate.recommendedSeconds, manualOverride]);
+  }, [estimate.recommendedSeconds, manualOverride, availableDurations]);
+
+  // When the user switches provider, snap the current value to the closest
+  // duration the new provider supports — avoids submitting "15s" to a
+  // provider that maxes at 10s.
+  useEffect(() => {
+    if (availableDurations.length === 0) return;
+    if (availableDurations.includes(duration)) return;
+    const next =
+      availableDurations.find((d) => d >= duration) ??
+      availableDurations[availableDurations.length - 1];
+    setDuration(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableDurations]);
 
   const dialogueOverflows = estimate.estimatedSeconds > duration;
   // Hard overflow: the dialogue can't fit in the LARGEST Kling duration
@@ -274,52 +445,29 @@ export function SceneVideoPanel({
 
   const isPolling =
     video.status === 'queued' || video.status === 'processing';
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Polling loop — kicks off automatically when status transitions to a
-  // pending state, and stops as soon as the job settles or errors.
-  useEffect(() => {
-    if (!isPolling) {
-      if (pollTimer.current) {
-        clearTimeout(pollTimer.current);
-        pollTimer.current = null;
+  // Backoff polling: 3s → 30s. Cuts request volume ~80% on long-running jobs.
+  usePollWithBackoff({
+    enabled: isPolling,
+    onTick: async () => {
+      const res = await pollSceneVideoAction({ sceneId });
+      if (res?.data) {
+        setVideo((prev) => ({
+          ...prev,
+          status: res.data.status,
+          url: res.data.videoUrl ?? prev.url,
+          jobId: res.data.jobId ?? prev.jobId,
+        }));
       }
-      return;
-    }
-    let cancelled = false;
-    const tick = async () => {
-      if (cancelled) return;
-      try {
-        const res = await pollSceneVideoAction({ sceneId });
-        if (cancelled) return;
-        if (res?.data) {
-          setVideo((prev) => ({
-            ...prev,
-            status: res.data.status,
-            url: res.data.videoUrl ?? prev.url,
-            jobId: res.data.jobId ?? prev.jobId,
-          }));
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setVideo((prev) => ({
-            ...prev,
-            status: 'error',
-            error: err instanceof Error ? err.message : 'Polling échoué',
-          }));
-        }
-      }
-      if (!cancelled && pollTimer.current !== null) {
-        pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
-      }
-    };
-    pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      if (pollTimer.current) clearTimeout(pollTimer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPolling, sceneId]);
+    },
+    onError: (err) => {
+      setVideo((prev) => ({
+        ...prev,
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Polling échoué',
+      }));
+    },
+  });
 
   const animate = async () => {
     if (!hasStartFrame) {
@@ -345,6 +493,10 @@ export function SceneVideoPanel({
         sceneId,
         durationSeconds: duration,
         aspectRatio: '9:16',
+        // biome-ignore lint/suspicious/noExplicitAny: provider id narrowed server-side
+        provider: providerId as any,
+        // biome-ignore lint/suspicious/noExplicitAny: resolution narrowed server-side
+        resolution: resolution as any,
       });
       if (res?.serverError) {
         setVideo((prev) => ({
@@ -389,14 +541,49 @@ export function SceneVideoPanel({
               <Film className="size-4 text-primary" /> Vidéo de la scène
             </CardTitle>
             <p className="text-[11px] text-muted-foreground">
-              Phase 2 : Kling interpole entre l'image de départ et l'image
-              d'arrivée en suivant ton plan d'action. Le décor et les
-              personnages restent fidèles.
+              Phase 2 : le fournisseur sélectionné interpole entre l'image de
+              départ et l'image d'arrivée (si présente) en suivant ton plan
+              d'action. Le décor et les personnages restent fidèles.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {providers.length > 0 && (
+              <select
+                aria-label="Fournisseur vidéo"
+                className="h-8 rounded-md border bg-background px-2 text-xs"
+                value={providerId ?? ''}
+                onChange={(e) => {
+                  setProviderId(e.target.value);
+                  setResolution(undefined);
+                }}
+                disabled={submitting || isPolling}
+              >
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label} — {describeReferenceCapability(p)}
+                  </option>
+                ))}
+              </select>
+            )}
+            {currentProvider?.supportsResolution && (
+              <select
+                aria-label="Résolution"
+                className="h-8 rounded-md border bg-background px-2 text-xs"
+                value={resolution ?? ''}
+                onChange={(e) => setResolution(e.target.value || undefined)}
+                disabled={submitting || isPolling}
+              >
+                <option value="">Auto</option>
+                {currentProvider.resolutions.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            )}
             <DurationPicker
               value={duration}
+              durations={availableDurations}
               estimatedSeconds={estimate.estimatedSeconds}
               onChange={(d) => {
                 setDuration(d);
@@ -493,6 +680,69 @@ export function SceneVideoPanel({
               deviennent <code>&lt;&lt;&lt;element_N&gt;&gt;&gt;</code>) avant
               d'être passé à Kling.
             </p>
+
+            <div className="mt-2 grid grid-cols-2 gap-3 rounded-md border bg-muted/10 p-2">
+              <div className="space-y-1">
+                <Label htmlFor="scene-opening-beat" className="text-[11px]">
+                  Beat d'ouverture (s)
+                </Label>
+                <input
+                  id="scene-opening-beat"
+                  type="number"
+                  min={0}
+                  max={3}
+                  step={0.1}
+                  value={openingBeatSeconds}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onOpeningBeatChange(Number.isFinite(v) ? v : 0);
+                  }}
+                  onBlur={() => {
+                    if (openingBeatSeconds === initialOpeningBeatSeconds) return;
+                    void updateSceneAction({
+                      id: sceneId,
+                      projectId,
+                      openingBeatSeconds,
+                    });
+                  }}
+                  className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  Silence avant la 1re réplique. Évite l'enchaînement brutal
+                  avec la scène précédente.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="scene-closing-beat" className="text-[11px]">
+                  Beat de fin (s)
+                </Label>
+                <input
+                  id="scene-closing-beat"
+                  type="number"
+                  min={0}
+                  max={3}
+                  step={0.1}
+                  value={closingBeatSeconds}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onClosingBeatChange(Number.isFinite(v) ? v : 0);
+                  }}
+                  onBlur={() => {
+                    if (closingBeatSeconds === initialClosingBeatSeconds) return;
+                    void updateSceneAction({
+                      id: sceneId,
+                      projectId,
+                      closingBeatSeconds,
+                    });
+                  }}
+                  className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  Silence après la dernière réplique. Laisse respirer avant
+                  la coupe.
+                </p>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -507,7 +757,7 @@ export function SceneVideoPanel({
             >
               <span className="flex items-center gap-1.5 font-medium">
                 <Sparkles className="size-3 text-primary" />
-                Brief compilé pour Kling
+                Brief compilé pour {currentProvider?.label ?? 'le fournisseur'}
                 <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
                   aperçu
                 </span>
@@ -602,17 +852,24 @@ export function SceneVideoPanel({
                 <AlertCircle className="mt-0.5 size-3 shrink-0" />
                 <span>
                   Le dialogue dépasse la durée vidéo —{' '}
-                  {duration < KLING_DURATIONS[KLING_DURATIONS.length - 1] ? (
-                    <>
-                      monte à {estimate.recommendedSeconds}s ou raccourcis tes
-                      répliques.
-                    </>
-                  ) : (
-                    <>
-                      le dialogue est trop long pour 15s (~70 syllabes max).
-                      Découpe en deux scènes.
-                    </>
-                  )}
+                  {(() => {
+                    // Already at the highest available duration → tell the
+                    // user to cut the scene rather than chase a longer clip
+                    // the provider can't give them.
+                    const max =
+                      availableDurations[availableDurations.length - 1] ?? 15;
+                    return duration < max ? (
+                      <>
+                        monte à {estimate.recommendedSeconds}s ou raccourcis
+                        tes répliques.
+                      </>
+                    ) : (
+                      <>
+                        le dialogue est trop long pour {max}s (~70 syllabes
+                        max). Découpe en deux scènes.
+                      </>
+                    );
+                  })()}
                 </span>
               </p>
             )}
@@ -659,11 +916,81 @@ export function SceneVideoPanel({
               src={video.url}
               controls
               playsInline
+              onLoadedMetadata={(e) => {
+                const el = e.currentTarget;
+                if (
+                  trimStart !== null &&
+                  trimStart > 0 &&
+                  trimStart < el.duration
+                ) {
+                  el.currentTime = trimStart;
+                }
+              }}
+              onTimeUpdate={(e) => {
+                // Honour the persisted trim during playback so the user sees
+                // exactly what will be exported.
+                const el = e.currentTarget;
+                const limit = trimEnd ?? Number.POSITIVE_INFINITY;
+                if (el.currentTime >= limit) {
+                  el.pause();
+                  el.currentTime = limit;
+                }
+                if (trimStart !== null && el.currentTime < trimStart - 0.05) {
+                  el.currentTime = trimStart;
+                }
+              }}
               className="mx-auto block aspect-[9/16] w-full max-w-[320px] rounded-md bg-black"
             />
+
+            <div className="mx-auto flex w-full max-w-[320px] items-center justify-between gap-2 rounded-md border bg-muted/10 px-3 py-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                <Scissors className="size-3 text-primary" />
+                {hasTrim ? (
+                  <span>
+                    Découpé :{' '}
+                    <strong className="font-mono tabular-nums text-foreground">
+                      {(trimStart ?? 0).toFixed(2)}s → {(trimEnd ?? video.durationSeconds ?? duration).toFixed(2)}s
+                    </strong>
+                  </span>
+                ) : (
+                  <span>Pas de découpage</span>
+                )}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setTrimDialogOpen(true)}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  <Scissors className="mr-1 size-3" />
+                  {hasTrim ? 'Modifier le découpage' : 'Découper'}
+                </Button>
+                <DownloadVideoButton
+                  url={video.url}
+                  filename={`scene-${sceneId}.mp4`}
+                />
+              </div>
+            </div>
+
             <SubtitleExporter
               dialogue={dialogue ?? ''}
-              videoDurationSeconds={video.durationSeconds ?? duration}
+              videoDurationSeconds={
+                (trimEnd ?? video.durationSeconds ?? duration) -
+                (trimStart ?? 0)
+              }
+              openingBeatSeconds={openingBeatSeconds}
+              closingBeatSeconds={closingBeatSeconds}
+            />
+
+            <VideoTrimDialog
+              videoUrl={video.url}
+              currentTrimStart={trimStart}
+              currentTrimEnd={trimEnd}
+              open={trimDialogOpen}
+              onOpenChange={setTrimDialogOpen}
+              onSave={persistTrim}
             />
           </>
         ) : isPolling ? (
@@ -682,24 +1009,29 @@ export function SceneVideoPanel({
 }
 
 /**
- * Compact pill-group to pick the Kling video duration. Highlights the
- * value the dialogue estimator recommends so the user has a sane default
- * without having to learn the math.
+ * Compact pill-group to pick the video duration. The list of options is
+ * provider-aware (filtered to the active provider's durationRange) — Kling
+ * caps at 10s, Grok Imagine ships 1–15s, etc.
+ *
+ * Highlights the value the dialogue estimator recommends so the user has
+ * a sane default without having to learn the math.
  */
 function DurationPicker({
   value,
+  durations,
   estimatedSeconds,
   onChange,
   disabled,
 }: {
-  value: KlingDuration;
+  value: number;
+  durations: readonly number[];
   estimatedSeconds: number;
-  onChange: (v: KlingDuration) => void;
+  onChange: (v: number) => void;
   disabled: boolean;
 }) {
   return (
     <div className="flex items-center gap-1 rounded-md border bg-muted/20 p-0.5">
-      {KLING_DURATIONS.map((d) => {
+      {durations.map((d) => {
         const fits = estimatedSeconds <= d;
         return (
           <button
@@ -789,6 +1121,61 @@ function StatusBadge({ status }: { status: SceneEditViewVideoState['status'] }) 
 }
 
 /**
+ * Downloads the rendered video to disk. Fetches as a Blob so cross-origin
+ * provider URLs (Kling CDN, etc.) still trigger a real save dialog instead
+ * of navigating away — the `download` attribute alone is ignored when the
+ * response is cross-origin.
+ */
+function DownloadVideoButton({
+  url,
+  filename,
+}: {
+  url: string;
+  filename: string;
+}) {
+  const [downloading, setDownloading] = useState(false);
+  const handle = async () => {
+    setDownloading(true);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objectUrl);
+      toast.success('Vidéo téléchargée');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Téléchargement échoué');
+    } finally {
+      setDownloading(false);
+    }
+  };
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={handle}
+      disabled={downloading}
+      className="h-7 px-2 text-[11px]"
+      title="Télécharger la vidéo (.mp4)"
+    >
+      {downloading ? (
+        <Spinner className="mr-1 size-3" />
+      ) : (
+        <Download className="mr-1 size-3" />
+      )}
+      Télécharger
+    </Button>
+  );
+}
+
+/**
  * Subtitle download row. Rebuilds the same DialogueTimeline that fed the
  * Kling prompt and renders it as SRT (universal) or VTT (web/HTML5).
  *
@@ -799,13 +1186,21 @@ function StatusBadge({ status }: { status: SceneEditViewVideoState['status'] }) 
 function SubtitleExporter({
   dialogue,
   videoDurationSeconds,
+  openingBeatSeconds,
+  closingBeatSeconds,
 }: {
   dialogue: string;
   videoDurationSeconds: number;
+  openingBeatSeconds: number;
+  closingBeatSeconds: number;
 }) {
   const timeline = useMemo(
-    () => buildDialogueTimeline(dialogue, videoDurationSeconds),
-    [dialogue, videoDurationSeconds],
+    () =>
+      buildDialogueTimeline(dialogue, videoDurationSeconds, {
+        openingBeatSeconds,
+        closingBeatSeconds,
+      }),
+    [dialogue, videoDurationSeconds, openingBeatSeconds, closingBeatSeconds],
   );
   if (!timeline || timeline.turns.length === 0) return null;
 
@@ -854,3 +1249,4 @@ function SubtitleExporter({
     </div>
   );
 }
+

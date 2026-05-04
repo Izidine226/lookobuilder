@@ -2,7 +2,11 @@
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { moveSceneAction } from '@/data/user/scenes';
+import {
+  deleteSceneAction,
+  insertSceneAfterAction,
+  moveSceneAction,
+} from '@/data/user/scenes';
 import {
   ArrowDown,
   ArrowUp,
@@ -11,6 +15,8 @@ import {
   ImageIcon,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -59,6 +65,62 @@ export function SceneNavSidebar({
       }
       setMovingId(null);
       router.refresh();
+    });
+  };
+
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const remove = (sceneId: string, title: string) => {
+    if (deletingId) return;
+    if (
+      !confirm(
+        `Supprimer la scène « ${title} » ?\n\nCette action est définitive : l'image, la vidéo et le dialogue de cette scène seront perdus. Les autres scènes de l'épisode sont décalées pour combler le trou.`,
+      )
+    ) {
+      return;
+    }
+    setDeletingId(sceneId);
+    startTransition(async () => {
+      try {
+        const res = await deleteSceneAction({ sceneId });
+        if (res?.serverError) {
+          toast.error(res.serverError);
+          return;
+        }
+        const next = res?.data?.redirectTo;
+        toast.success('Scène supprimée');
+        if (next) {
+          router.push(`/projects/${projectId}/scenes/${next}`);
+        } else {
+          // Episode is now empty — bounce to the project home.
+          router.push(`/projects/${projectId}`);
+        }
+      } finally {
+        setDeletingId(null);
+      }
+    });
+  };
+
+  const [insertingAfterId, setInsertingAfterId] = useState<string | null>(null);
+  const insertAfter = (afterSceneId: string) => {
+    if (insertingAfterId) return;
+    setInsertingAfterId(afterSceneId);
+    startTransition(async () => {
+      try {
+        const res = await insertSceneAfterAction({ afterSceneId });
+        if (res?.serverError) {
+          toast.error(res.serverError);
+          return;
+        }
+        const newId = res?.data?.sceneId;
+        if (newId) {
+          toast.success('Scène insérée');
+          router.push(`/projects/${projectId}/scenes/${newId}`);
+        } else {
+          router.refresh();
+        }
+      } finally {
+        setInsertingAfterId(null);
+      }
     });
   };
 
@@ -216,6 +278,25 @@ export function SceneNavSidebar({
                     >
                       <ArrowDown className="size-3" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        remove(s.id, s.title);
+                      }}
+                      disabled={Boolean(deletingId)}
+                      title="Supprimer cette scène"
+                      className={cn(
+                        'flex size-4 items-center justify-center rounded text-muted-foreground/70 transition',
+                        deletingId === s.id
+                          ? 'text-destructive'
+                          : 'hover:bg-destructive/10 hover:text-destructive',
+                        deletingId && deletingId !== s.id && 'opacity-30',
+                      )}
+                    >
+                      <Trash2 className="size-3" />
+                    </button>
                   </div>
                 )}
 
@@ -223,10 +304,75 @@ export function SceneNavSidebar({
                   <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
                 )}
               </Link>
+              {/* Insert-here handle. Visible at all positions including
+                  after the last scene — gives the user one consistent
+                  affordance for "ajouter une scène ici". */}
+              {!collapsed && (
+                <InsertHandle
+                  pending={insertingAfterId === s.id && pendingId !== 0}
+                  disabled={Boolean(insertingAfterId)}
+                  onClick={() => insertAfter(s.id)}
+                />
+              )}
             </li>
           );
         })}
       </ul>
     </aside>
+  );
+}
+
+/**
+ * Slim "+ insérer une scène" affordance shown between scene tiles. It's
+ * intentionally low-contrast so the eye flows over the existing scenes
+ * first; hover reveals it. Click creates a scene in the slot directly
+ * after the source and navigates to it.
+ */
+function InsertHandle({
+  pending,
+  disabled,
+  onClick,
+}: {
+  pending: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title="Insérer une nouvelle scène ici"
+      className={cn(
+        'group/insert mx-auto my-1 flex h-4 w-full items-center justify-center gap-1 rounded text-[9px] uppercase tracking-wide text-muted-foreground/0 transition',
+        disabled
+          ? 'cursor-not-allowed'
+          : 'hover:bg-primary/10 hover:text-primary hover:text-muted-foreground',
+        pending && 'text-primary',
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          'h-px flex-1 transition',
+          pending
+            ? 'bg-primary'
+            : 'bg-border group-hover/insert:bg-primary/60',
+        )}
+      />
+      <span className="inline-flex items-center gap-0.5 rounded-full border border-dashed bg-background px-1.5 py-px text-[9px] opacity-60 transition group-hover/insert:opacity-100">
+        <Plus className="size-2.5" />
+        Insérer
+      </span>
+      <span
+        aria-hidden
+        className={cn(
+          'h-px flex-1 transition',
+          pending
+            ? 'bg-primary'
+            : 'bg-border group-hover/insert:bg-primary/60',
+        )}
+      />
+    </button>
   );
 }

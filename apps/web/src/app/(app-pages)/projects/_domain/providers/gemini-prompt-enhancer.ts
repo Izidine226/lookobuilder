@@ -1,0 +1,180 @@
+/**
+ * Gemini-backed PromptEnhancer.
+ *
+ * Single-call vision + reasoning : we feed the source image inline, the
+ * user's free-text prompt, the cast and the target frame side, and ask
+ * Gemini 2.5 Pro to (a) read the blocking off the image and (b) merge it
+ * with the user's intent into one explicit, position-aware prompt.
+ *
+ * One round-trip is intentional — splitting "analyse" from "enhance" into
+ * two calls would double cost / latency for no quality gain : the model
+ * already sees the image when it writes the rewrite.
+ *
+ * Server-only — fetches the source image and base64-encodes it before
+ * shipping to Gemini.
+ */
+
+import 'server-only';
+
+import { GoogleGenAI, Type } from '@google/genai';
+import type {
+  EnhancePromptInput,
+  EnhancePromptOutput,
+  PromptEnhancer,
+} from '../prompt-enhancer';
+
+const MODEL = 'gemini-2.5-pro';
+
+export class GeminiPromptEnhancer implements PromptEnhancer {
+  readonly id = 'gemini-2-5-pro';
+  readonly label = 'Gemini 2.5 Pro (vision)';
+
+  isConfigured(): boolean {
+    return Boolean(process.env.GEMINI_API_KEY);
+  }
+
+  async enhance(input: EnhancePromptInput): Promise<EnhancePromptOutput> {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new Error('GEMINI_API_KEY manquant — amélioration impossible.');
+    }
+
+    const inline = await toInlineData(input.imageUrl);
+    if (!inline) {
+      throw new Error('Image source illisible — impossible de l\'analyser.');
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    const castClause = input.knownCharacterNames.length
+      ? `Cast disponible (n'utilise QUE ces noms, en @mention) : ${input.knownCharacterNames
+          .map((n) => `@${n}`)
+          .join(', ')}.`
+      : 'Aucun personnage nommé n\'est attaché au projet — décris les sujets génériquement ("l\'homme à gauche", "la femme au centre").';
+
+    const frameClause =
+      input.frame === 'start'
+        ? 'Tu écris le prompt pour l\'IMAGE DE DÉPART de la scène — la posture / placement INITIAL des personnages, leur cadrage, l\'ambiance.'
+        : 'Tu écris le prompt pour l\'IMAGE D\'ARRIVÉE de la scène — l\'image fournie est le DÉPART (ancrage de continuité). Décris ce que les personnages FONT À LA FIN : geste accompli, expression conclusive, position finale. Conserve les positions relatives sauf si l\'utilisateur demande un déplacement explicite.';
+
+    const systemInstruction = [
+      'Tu es directeur de la photo + script-supervisor. Tu analyses une image de référence et tu réécris le prompt utilisateur en prompt explicitement positionné.',
+      '',
+      '=== Mission ===',
+      '1) Lis le blocking de l\'image fournie : qui est où (gauche / centre / droite), qui est au premier plan / arrière-plan, posture, regard, cadrage (plan large / américain / rapproché / gros plan), lumière dominante, décor.',
+      '2) Lis l\'intention de l\'utilisateur dans son prompt brut.',
+      '3) Réécris UN SEUL prompt qui combine les deux : il doit ré-ancrer chaque personnage avec sa position et sa posture, puis intégrer le delta demandé par l\'utilisateur.',
+      '',
+      '=== Règles ===',
+      `  • ${castClause}`,
+      '  • Garde le style des exemples de placeholder du textarea : court, virgules, fragments descriptifs. Pas de paragraphe littéraire.',
+      '  • Toujours en français (le prompt utilisateur est en français ; la traduction EN se fait en aval).',
+      '  • Si le prompt utilisateur est vide, drafte un prompt complet depuis l\'image seule.',
+      '  • Si le prompt utilisateur contradit ce que l\'image montre, l\'INTENTION DE L\'UTILISATEUR PRIME : tu adaptes le placement pour rendre l\'intention possible.',
+      '  • Ne réinvente pas les personnages présents dans l\'image — ne rajoute pas de figurants. Si l\'utilisateur ajoute un personnage via @mention, intègre-le proprement.',
+      `  • ${frameClause}`,
+      '',
+      '=== Sortie ===',
+      'Retourne un JSON avec :',
+      '  - "enhancedPrompt" (string) : le prompt réécrit prêt à être collé dans le textarea.',
+      '  - "blocking" (object) : ce que tu as VU dans l\'image — pour debug.',
+      '    - "characters" : tableau {name, position ("gauche"|"centre"|"droite"), depth ("premier plan"|"arrière-plan"|"plan moyen"), pose (court)}',
+      '    - "framing" (string) : type de plan',
+      '    - "lighting" (string) : court',
+    ].join('\n');
+
+    const userParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [
+      { inlineData: inline },
+      {
+        text: [
+          'Image ci-dessus : référence visuelle à analyser.',
+          '',
+          'Prompt utilisateur (à améliorer) :',
+          input.userPrompt.trim() || '(vide — drafte depuis zéro)',
+        ].join('\n'),
+      },
+    ];
+
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: MODEL,
+        contents: [{ role: 'user', parts: userParts }],
+        config: {
+          systemInstruction,
+          temperature: 0.4,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            required: ['enhancedPrompt'],
+            properties: {
+              enhancedPrompt: { type: Type.STRING },
+              blocking: {
+                type: Type.OBJECT,
+                properties: {
+                  characters: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        name: { type: Type.STRING },
+                        position: { type: Type.STRING },
+                        depth: { type: Type.STRING },
+                        pose: { type: Type.STRING },
+                      },
+                      required: ['name', 'position', 'depth', 'pose'],
+                    },
+                  },
+                  framing: { type: Type.STRING },
+                  lighting: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'erreur inconnue';
+      throw new Error(`Gemini prompt-enhancer (${MODEL}) — ${msg}`);
+    }
+
+    const text = response.text;
+    if (!text) throw new Error('Réponse vide du modèle.');
+
+    let parsed: EnhancePromptOutput;
+    try {
+      parsed = JSON.parse(text) as EnhancePromptOutput;
+    } catch {
+      throw new Error('Réponse non-JSON du modèle.');
+    }
+
+    if (!parsed.enhancedPrompt?.trim()) {
+      throw new Error('Le modèle n\'a pas retourné de prompt amélioré.');
+    }
+
+    return parsed;
+  }
+}
+
+async function toInlineData(
+  imageUrl: string,
+): Promise<{ mimeType: string; data: string } | null> {
+  if (!imageUrl) return null;
+  if (imageUrl.startsWith('data:')) {
+    const match = imageUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) return null;
+    return { mimeType: match[1], data: match[2] };
+  }
+  if (!/^https?:\/\//i.test(imageUrl)) return null;
+  try {
+    const res = await fetch(imageUrl);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    const mimeType = res.headers.get('content-type') ?? 'image/png';
+    return { mimeType, data: buf.toString('base64') };
+  } catch {
+    return null;
+  }
+}

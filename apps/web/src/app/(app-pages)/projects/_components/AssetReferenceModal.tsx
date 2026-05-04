@@ -17,6 +17,10 @@ import {
   updateCharacterAction,
   updateLocationAction,
 } from '@/data/user/projects';
+import {
+  syncToKlingLibraryAction,
+  unlinkFromKlingLibraryAction,
+} from '@/data/user/kling-elements';
 import { cn } from '@/lib/utils';
 import {
   Check,
@@ -42,6 +46,9 @@ export interface AssetReferenceTarget {
   name: string;
   description: string;
   imageUrl: string | null;
+  /** Set when the asset has been pushed to the Kling Element Library.
+   *  Drives the "Sync / Unlink" button state in the modal footer. */
+  klingElementId?: string | null;
 }
 
 interface AssetReferenceModalProps {
@@ -76,7 +83,48 @@ export function AssetReferenceModal({
   const [count, setCount] = useState(2);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isKlingSyncing, setIsKlingSyncing] = useState(false);
+  const [klingElementId, setKlingElementId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const syncToKling = async () => {
+    if (!target) return;
+    setIsKlingSyncing(true);
+    try {
+      const res = await syncToKlingLibraryAction({
+        catalogId: target.id,
+        catalog: target.kind === 'character' ? 'characters' : 'locations',
+      });
+      const id = res?.data?.elementId ?? null;
+      setKlingElementId(id);
+      toast.success(
+        res?.data?.alreadySynced
+          ? 'Déjà synchronisé avec Kling Library.'
+          : 'Synchronisé avec Kling Library.',
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de la sync.');
+    } finally {
+      setIsKlingSyncing(false);
+    }
+  };
+
+  const unlinkKling = async () => {
+    if (!target) return;
+    setIsKlingSyncing(true);
+    try {
+      await unlinkFromKlingLibraryAction({
+        catalogId: target.id,
+        catalog: target.kind === 'character' ? 'characters' : 'locations',
+      });
+      setKlingElementId(null);
+      toast.success('Délié de Kling Library.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de la déliaison.');
+    } finally {
+      setIsKlingSyncing(false);
+    }
+  };
 
   // Reset on open with a fresh target.
   // (Dialog onOpenChange is enough — when closing we reset for next time.)
@@ -94,6 +142,7 @@ export function AssetReferenceModal({
     setName(target.name);
     setDescription(target.description);
     setPickedImage(target.imageUrl);
+    setKlingElementId(target.klingElementId ?? null);
     if (!target.imageUrl) setTab('generate');
   }
 
@@ -338,7 +387,29 @@ export function AssetReferenceModal({
               </TabsContent>
             </Tabs>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              {pickedImage && (
+                <Button
+                  type="button"
+                  variant={klingElementId ? 'outline' : 'secondary'}
+                  size="sm"
+                  onClick={klingElementId ? unlinkKling : syncToKling}
+                  disabled={isKlingSyncing || isSaving}
+                  title={
+                    klingElementId
+                      ? `Lié à Kling Library (id ${klingElementId})`
+                      : 'Pousser ce visuel dans la Kling Element Library pour qu\'il soit réutilisé en cache (element_list)'
+                  }
+                  className="mr-auto"
+                >
+                  {isKlingSyncing ? (
+                    <Spinner className="mr-1 size-3.5" />
+                  ) : null}
+                  {klingElementId
+                    ? 'Délier de Kling Library'
+                    : 'Synchroniser avec Kling Library'}
+                </Button>
+              )}
               <Button type="button" variant="ghost" onClick={close} disabled={isSaving}>
                 Annuler
               </Button>

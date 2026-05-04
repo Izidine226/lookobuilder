@@ -5,14 +5,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import {
+  enhanceImagePromptAction,
   generateSceneImagesAction,
   importSceneImageAction,
   selectSceneImageAction,
   type SceneEditViewImageState,
   type SceneFrame,
 } from '@/data/user/scenes';
+import { EpisodeImageGalleryDialog } from './EpisodeImageGalleryDialog';
 import { extractLastFrameAsDataUrl } from './lib/extract-last-frame';
 import { FramePickerDialog } from './FramePickerDialog';
+import { SceneImageEditDialog } from './SceneImageEditDialog';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { resizeImageToDataUrl } from './lib/resize-image';
 import { cn } from '@/lib/utils';
@@ -21,10 +24,12 @@ import {
   Check,
   Film,
   Image as ImageIcon,
+  Images,
   RefreshCw,
   Rewind,
   Sparkles,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import Image from 'next/image';
 import { useEffect, useRef, useState } from 'react';
@@ -46,6 +51,10 @@ interface SceneImagePanelProps {
    *  a "Reprendre depuis la fin" button extracts the last frame and sets
    *  it as the start image for visual continuity between scenes. */
   previousVideoUrl?: string | null;
+  /** Previous scene's user-set trim end (seconds), if any. Drives where
+   *  the last-frame extractor seeks to, so the next scene picks up the
+   *  KEPT tail instead of the file's literal last frame. */
+  previousVideoTrimEnd?: number | null;
   /** Project catalog (characters + locations) for @-mention autocomplete
    *  in the IA hint textarea. */
   mentionOptions?: MentionOption[];
@@ -79,16 +88,21 @@ export function SceneImagePanel({
   initialImage,
   missingReferences = [],
   previousVideoUrl = null,
+  previousVideoTrimEnd = null,
   mentionOptions = [],
 }: SceneImagePanelProps) {
   const label = FRAME_LABEL[frame];
   const [isImportingPrev, setIsImportingPrev] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
   const [hint, setHint] = useState(initialImage.hint ?? '');
   const [isImporting, setIsImporting] = useState(false);
+  const [isEnhancing, setIsEnhancing] = useState(false);
+  const canEnhance = Boolean(image.selectedUrl) && !isEnhancing && !isGenerating;
   const fileRef = useRef<HTMLInputElement>(null);
   const blocked = missingReferences.length > 0;
 
@@ -204,7 +218,11 @@ export function SceneImagePanel({
     if (!previousVideoUrl) return;
     setIsImportingPrev(true);
     try {
-      const dataUrl = await extractLastFrameAsDataUrl(previousVideoUrl);
+      const dataUrl = await extractLastFrameAsDataUrl(previousVideoUrl, {
+        // Honour the user-set trim end on the previous scene's video so
+        // we extract the last KEPT frame, not the file's literal last frame.
+        effectiveEndSeconds: previousVideoTrimEnd ?? undefined,
+      });
       await persistImportedDataUrl(
         dataUrl,
         'Dernière image de la scène précédente importée',
@@ -216,22 +234,81 @@ export function SceneImagePanel({
     }
   };
 
-  // Auto-prefill from the previous scene's video tail. Triggers once when
-  // we land on a fresh scene whose start frame is empty and the previous
-  // scene already has a finished clip — saves the user a click and keeps
-  // visual continuity by default. The manual button still works for retries.
-  const autoPrefilledRef = useRef(false);
-  useEffect(() => {
-    if (autoPrefilledRef.current) return;
-    if (frame !== 'start') return;
-    if (!previousVideoUrl) return;
-    if (image.selectedUrl) return;
-    if (image.variants.length > 0) return;
-    if (image.status === 'generating') return;
-    autoPrefilledRef.current = true;
-    void importFromPrevious();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frame, previousVideoUrl, sceneId]);
+  // NOTE: l'auto-prefill depuis la dernière frame de la scène précédente a
+  // été retiré (test report 2026-04-30 §2). Imposer cette image par défaut
+  // était une erreur métier : un changement de plan / d'angle / de lieu
+  // entre deux scènes est la norme, pas l'exception.
+  // L'utilisateur garde la main via les boutons « Dernière frame »,
+  // « Choisir une frame » et « Galerie » pour récupérer une image
+  // explicitement quand il en a besoin.
+
+  /**
+   * Reuse an image picked from another scene of the same episode. We route
+   * through importSceneImageAction so the URL gets appended to the current
+   * scene's variants and persisted as the chosen frame — exactly the same
+   * end state as a manual upload, but without re-downloading the asset.
+   */
+  const pickFromGallery = async (url: string) => {
+    setIsImporting(true);
+    try {
+      const res = await importSceneImageAction({
+        sceneId,
+        projectId,
+        frame,
+        imageUrl: url,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const finalUrl = res?.data?.url ?? url;
+      setImage((prev) => ({
+        ...prev,
+        status: 'ready',
+        selectedUrl: finalUrl,
+        variants: [
+          { url: finalUrl, createdAt: Date.now() },
+          ...prev.variants.filter((v) => v.url !== finalUrl),
+        ].slice(0, 12),
+        error: null,
+      }));
+      toast.success('Image réutilisée depuis la galerie');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec');
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const enhancePrompt = async () => {
+    if (!image.selectedUrl) {
+      toast.error('Sélectionne une variante avant d\'améliorer le prompt.');
+      return;
+    }
+    setIsEnhancing(true);
+    try {
+      const res = await enhanceImagePromptAction({
+        sceneId,
+        frame,
+        userPrompt: hint,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const next = res?.data?.enhancedPrompt?.trim();
+      if (!next) {
+        toast.error('Aucun prompt amélioré renvoyé.');
+        return;
+      }
+      setHint(next);
+      toast.success('Prompt amélioré — relis avant de re-générer.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de l\'amélioration');
+    } finally {
+      setIsEnhancing(false);
+    }
+  };
 
   const select = async (url: string) => {
     const previous = image.selectedUrl;
@@ -292,6 +369,32 @@ export function SceneImagePanel({
               type="button"
               size="sm"
               variant="outline"
+              onClick={() => setGalleryOpen(true)}
+              disabled={isImporting || isGenerating}
+              title="Choisir parmi les images déjà générées dans cet épisode"
+            >
+              <Images className="mr-1 size-3.5" />
+              Galerie
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setEditOpen(true)}
+              disabled={isImporting || isGenerating || !image.selectedUrl}
+              title={
+                image.selectedUrl
+                  ? "Repositionner la caméra ou ajouter un élément à l'image sélectionnée"
+                  : 'Sélectionne une variante avant d\'éditer'
+              }
+            >
+              <Wand2 className="mr-1 size-3.5" />
+              Éditer
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
               onClick={() => fileRef.current?.click()}
               disabled={isImporting || isGenerating}
               title="Importer ta propre image (bypass Phase 1)"
@@ -342,6 +445,15 @@ export function SceneImagePanel({
       </CardHeader>
 
       <CardContent className="space-y-3">
+        {frame === 'end' && (
+          <p className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-[11px] text-primary">
+            💡 Si une image de <strong>départ</strong> est déjà sélectionnée
+            dans la scène, elle est automatiquement passée à l'IA comme
+            ancrage de continuité (mêmes personnages, même décor, même
+            cadrage). Tu obtiens un instant <em>postérieur</em> du même plan,
+            pas une image inventée.
+          </p>
+        )}
         {blocked && (
           <div className="rounded-md border border-yellow-500/40 bg-yellow-500/5 p-3 text-xs">
             <p className="flex items-start gap-1.5 font-medium text-yellow-700 dark:text-yellow-400">
@@ -380,18 +492,40 @@ export function SceneImagePanel({
             Permet d'itérer sur le rendu (« plus triste », « lumière dorée »,
             « plan large ») sans toucher l'action / dialogue canoniques. */}
         <div className="rounded-md border bg-muted/10 p-3">
-          <Label
-            htmlFor={`scene-image-hint-${frame}`}
-            className="flex items-center gap-1.5 text-xs"
-          >
-            <Sparkles className="size-3 text-primary" />
-            Prompt pour l'IA
-            {hint.trim() && (
-              <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
-                actif
-              </span>
-            )}
-          </Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label
+              htmlFor={`scene-image-hint-${frame}`}
+              className="flex items-center gap-1.5 text-xs"
+            >
+              <Sparkles className="size-3 text-primary" />
+              Prompt pour l'IA
+              {hint.trim() && (
+                <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                  actif
+                </span>
+              )}
+            </Label>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={enhancePrompt}
+              disabled={!canEnhance}
+              title={
+                image.selectedUrl
+                  ? 'L\'IA analyse l\'image sélectionnée et réécrit ton prompt avec les positions exactes des personnages'
+                  : 'Sélectionne une variante d\'abord'
+              }
+              className="h-7 px-2 text-[11px]"
+            >
+              {isEnhancing ? (
+                <Spinner className="mr-1 size-3" />
+              ) : (
+                <Wand2 className="mr-1 size-3" />
+              )}
+              Améliorer
+            </Button>
+          </div>
           <MentionTextarea
             id={`scene-image-hint-${frame}`}
             value={hint}
@@ -460,6 +594,39 @@ export function SceneImagePanel({
           onPick={(dataUrl) =>
             persistImportedDataUrl(dataUrl, 'Frame capturée et importée')
           }
+        />
+      )}
+      <EpisodeImageGalleryDialog
+        sceneId={sceneId}
+        targetFrame={frame}
+        open={galleryOpen}
+        onOpenChange={setGalleryOpen}
+        onPick={pickFromGallery}
+      />
+      {image.selectedUrl && (
+        <SceneImageEditDialog
+          sceneId={sceneId}
+          projectId={projectId}
+          frame={frame}
+          sourceUrl={image.selectedUrl}
+          mentionOptions={mentionOptions}
+          open={editOpen}
+          onOpenChange={setEditOpen}
+          onApplied={(newUrl) => {
+            // The action already persisted the new variant + selected it.
+            // Mirror that into local state so the panel reflects it without
+            // a full page refresh.
+            setImage((prev) => ({
+              ...prev,
+              status: 'ready',
+              selectedUrl: newUrl,
+              variants: [
+                { url: newUrl, createdAt: Date.now() },
+                ...prev.variants.filter((v) => v.url !== newUrl),
+              ].slice(0, 12),
+              error: null,
+            }));
+          }}
         />
       )}
     </Card>

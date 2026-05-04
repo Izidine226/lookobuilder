@@ -114,12 +114,18 @@ function mapScene(row: any): PromptScene {
 // Assets
 // ---------------------------------------------------------------------------
 
+/** Hard cap on the number of rows returned by the catalog list endpoints.
+ *  100 is enough to fill the prompt-builder UI; we'll add server-side
+ *  pagination the day a user actually exceeds it. */
+const LIST_LIMIT = 100;
+
 export async function listAssets(): Promise<PromptAsset[]> {
   const supabase = await untypedClient();
   const { data, error } = await supabase
     .from('prompt_assets')
     .select('*')
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    .limit(LIST_LIMIT);
   if (error) throw new Error(error.message);
   return (data ?? []).map(mapAsset);
 }
@@ -168,7 +174,8 @@ export async function listCharacters(): Promise<PromptCharacter[]> {
   const { data, error } = await supabase
     .from('prompt_characters')
     .select('*')
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    .limit(LIST_LIMIT);
   if (error) throw new Error(error.message);
   return (data ?? []).map(mapCharacter);
 }
@@ -219,7 +226,8 @@ export async function listScenes(): Promise<PromptScene[]> {
   const { data, error } = await supabase
     .from('prompt_scenes')
     .select('*')
-    .order('updated_at', { ascending: false });
+    .order('updated_at', { ascending: false })
+    .limit(LIST_LIMIT);
   if (error) throw new Error(error.message);
   return (data ?? []).map(mapScene);
 }

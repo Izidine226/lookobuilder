@@ -25,51 +25,34 @@ import type {
 
 export async function listProjects(): Promise<Project[]> {
   const supabase = await createSupabaseClient();
+  // Single round-trip: counts + story/style in the same select. The previous
+  // implementation issued a second `.in('id', ids)` query → 2x latency on the
+  // projects landing page.
   const { data, error } = await supabase
     .from('series')
+    // biome-ignore lint/suspicious/noExplicitAny: story/style columns added after gen-types
     .select(
-      `id, title, description, created_at, updated_at,
+      `id, title, description, story, style, created_at, updated_at,
        episodes:episodes(count),
        scenes:scenes(count),
        characters:characters(count),
-       locations:locations(count)`,
+       locations:locations(count)` as any,
     )
     .order('updated_at', { ascending: false });
   if (error) throw new Error(error.message);
 
-  // story / style narrow select — types are now generated but keeping a
-  // separate fetch keeps the count-aggregate query above lean.
-  const ids = (data ?? []).map((r) => r.id);
-  const storyById = new Map<string, string>();
-  const styleById = new Map<string, string>();
-  if (ids.length > 0) {
-    const { data: extraRows } = await supabase
-      .from('series')
-      // biome-ignore lint/suspicious/noExplicitAny: tolerate type drift
-      .select('id, story, style' as any)
-      .in('id', ids);
-    // biome-ignore lint/suspicious/noExplicitAny: untyped narrow select
-    for (const r of (extraRows ?? []) as any[]) {
-      storyById.set(r.id, r.story ?? '');
-      styleById.set(r.id, r.style ?? 'natural');
-    }
-  }
-
-  return (data ?? []).map((r) => ({
+  // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+  return ((data ?? []) as any[]).map((r) => ({
     id: r.id,
     title: r.title,
-    story: storyById.get(r.id) ?? '',
-    style: styleById.get(r.id) ?? 'natural',
+    story: r.story ?? '',
+    style: r.style ?? 'natural',
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-    // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
-    episodeCount: (r.episodes as any)?.[0]?.count ?? 0,
-    // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
-    sceneCount: (r.scenes as any)?.[0]?.count ?? 0,
-    // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
-    characterCount: (r.characters as any)?.[0]?.count ?? 0,
-    // biome-ignore lint/suspicious/noExplicitAny: count aggregate from supabase
-    locationCount: (r.locations as any)?.[0]?.count ?? 0,
+    episodeCount: r.episodes?.[0]?.count ?? 0,
+    sceneCount: r.scenes?.[0]?.count ?? 0,
+    characterCount: r.characters?.[0]?.count ?? 0,
+    locationCount: r.locations?.[0]?.count ?? 0,
   }));
 }
 
@@ -204,6 +187,8 @@ const sceneDraftSchema = z.object({
   dialogue: z.string().default(''),
   characterNames: z.array(z.string()).default([]),
   locationNames: z.array(z.string()).default([]),
+  openingBeatSeconds: z.number().min(0).max(3).default(0),
+  closingBeatSeconds: z.number().min(0).max(3).default(0.5),
 });
 
 const suggestionSchema = z.object({
@@ -308,6 +293,8 @@ export const createProjectAction = authActionClient
           // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
           episode_id: episodeId,
           order_index: i + 1,
+          opening_beat_seconds: s.openingBeatSeconds,
+          closing_beat_seconds: s.closingBeatSeconds,
         } as any;
       });
       const { error: scenesErr } = await supabase.from('scenes').insert(rows);
@@ -416,6 +403,8 @@ export const appendToProjectAction = authActionClient
           // biome-ignore lint/suspicious/noExplicitAny: episode_id pending gen-types
           episode_id: targetEpisodeId,
           order_index: startIndex + i,
+          opening_beat_seconds: s.openingBeatSeconds,
+          closing_beat_seconds: s.closingBeatSeconds,
         } as any;
       });
       const { error } = await supabase.from('scenes').insert(rows);

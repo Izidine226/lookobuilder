@@ -45,15 +45,31 @@ export interface DialogueTimeline {
   turns: DialogueTurn[];
   /** Total duration consumed by the timeline (matches input target). */
   totalSeconds: number;
+  /** Silent hold at the start of the scene (before the first turn). 0 if none. */
+  openingBeatSeconds: number;
+  /** Silent hold at the end of the scene (after the last turn). 0 if none. */
+  closingBeatSeconds: number;
+}
+
+export interface BuildTimelineOptions {
+  /** Reserve N seconds of silence at the very start of the scene. */
+  openingBeatSeconds?: number;
+  /** Reserve N seconds of silence at the very end of the scene. */
+  closingBeatSeconds?: number;
 }
 
 /**
  * Build a non-overlapping timeline from raw dialogue text and a target
  * total duration (matches the Kling --duration the caller selected).
+ *
+ * Optional beats reserve silent windows at the start/end so the scene
+ * doesn't chain straight into the next one. The dialogue is allocated only
+ * over the remaining (target − opening − closing) budget.
  */
 export function buildDialogueTimeline(
   dialogue: string,
   targetSeconds: number,
+  opts: BuildTimelineOptions = {},
 ): DialogueTimeline | null {
   const lines = dialogue
     .split('\n')
@@ -62,11 +78,45 @@ export function buildDialogueTimeline(
 
   if (lines.length === 0) return null;
 
-  // Parse each line into speaker + utterance.
+  // Parse each line into speaker + utterance. We accept several
+  // separators because the translator (FR → EN) does NOT preserve the
+  // original "Name — text" dash format reliably: it sometimes converts
+  // it to "Name says: text", "Name: text" or strips the dash entirely.
+  // Without a robust parser, every speaker becomes null and the model
+  // lip-syncs the dialogue to whichever character it picks at random
+  // (test report 2026-04-30 — wrong character voiced).
+  //
+  // Patterns recognized, in priority order:
+  //   1. Name — text   (FR canonical)
+  //   2. Name – text   / Name - text
+  //   3. Name says: text / Name replies: text / Name continues: text
+  //      (English variants the translator produces)
+  //   4. Name: text   (last fallback — colon)
+  // Whatever's BEFORE the separator is treated as the speaker, after as
+  // the utterance. We also strip surrounding quotes / parens from the
+  // utterance so "(To server) X" becomes "(To server) X" but not
+  // wrapped in extra quotes from the model.
+  const SPEAKER_PATTERNS: RegExp[] = [
+    // dash variants — em/en/hyphen with optional spaces
+    /^([\p{L}][\p{L}\p{N}_'\- ]{0,40}?)\s*[—–\-]\s*(.+)$/u,
+    // "Name says:" / "Name replies:" / "Name continues:" / "Name shouts:" …
+    /^([\p{L}][\p{L}\p{N}_'\- ]{0,40}?)\s+(?:says?|replies?|continues?|answers?|shouts?|whispers?|adds?|asks?|tells?\s+\w+|responds?)\s*:?\s*[:"«]?\s*(.+?)["»]?\s*$/iu,
+    // "Name:" (last resort — colon-only)
+    /^([\p{L}][\p{L}\p{N}_'\- ]{0,40}?)\s*:\s*(.+)$/u,
+  ];
+
   const parsed = lines.map((line, i) => {
-    const m = line.match(/^([^—–\-]+?)\s*[—–\-]\s*(.+)$/);
-    const speaker = m ? m[1].trim() : null;
-    const utterance = (m ? m[2] : line).trim().replace(/^["«]|["»]$/g, '');
+    let speaker: string | null = null;
+    let utterance = line;
+    for (const pat of SPEAKER_PATTERNS) {
+      const m = line.match(pat);
+      if (m) {
+        speaker = m[1].trim();
+        utterance = m[2].trim();
+        break;
+      }
+    }
+    utterance = utterance.replace(/^["«](.*)["»]$/u, '$1').trim();
     const syllables = utterance
       .split(/\s+/)
       .filter(Boolean)
@@ -74,9 +124,19 @@ export function buildDialogueTimeline(
     return { index: i, speaker, utterance, syllables };
   });
 
+  // Clamp beats to a sane range and to a fraction of the scene so we never
+  // starve the dialogue (cap at 60% of target combined).
+  const rawOpening = Math.max(0, opts.openingBeatSeconds ?? 0);
+  const rawClosing = Math.max(0, opts.closingBeatSeconds ?? 0);
+  const beatCap = Math.max(0, targetSeconds * 0.6);
+  const beatTotal = Math.min(rawOpening + rawClosing, beatCap);
+  const beatScale = rawOpening + rawClosing > 0 ? beatTotal / (rawOpening + rawClosing) : 1;
+  const opening = round1(rawOpening * beatScale);
+  const closing = round1(rawClosing * beatScale);
+
   // Raw duration per turn (speaking time + breath pause for spacing).
   const breathTotal = (parsed.length - 1) * BREATH_PAUSE_SECONDS;
-  const speakingBudget = Math.max(targetSeconds - breathTotal, 1);
+  const speakingBudget = Math.max(targetSeconds - breathTotal - opening - closing, 1);
   const totalSyllables = parsed.reduce((acc, t) => acc + t.syllables, 0) || 1;
 
   const rawDurations = parsed.map((t) =>
@@ -92,9 +152,9 @@ export function buildDialogueTimeline(
   const scale = sumRaw > 0 ? speakingBudget / sumRaw : 1;
   const speakingDurations = rawDurations.map((d) => d * scale);
 
-  // Walk forward, allocate windows.
+  // Walk forward, allocate windows. Cursor starts after the opening beat.
   const turns: DialogueTurn[] = [];
-  let cursor = 0;
+  let cursor = opening;
   parsed.forEach((t, i) => {
     const start = cursor;
     const dur = speakingDurations[i];
@@ -110,7 +170,12 @@ export function buildDialogueTimeline(
     cursor = end + BREATH_PAUSE_SECONDS;
   });
 
-  return { turns, totalSeconds: targetSeconds };
+  return {
+    turns,
+    totalSeconds: targetSeconds,
+    openingBeatSeconds: opening,
+    closingBeatSeconds: closing,
+  };
 }
 
 function round1(n: number): number {
@@ -139,9 +204,22 @@ export function renderTimelinePrompt(timeline: DialogueTimeline): string {
           : 'continues';
     return `- ${t.startSeconds}s–${t.endSeconds}s : ${speakerLabel} ${verb}: "${t.utterance}"`;
   });
-  return [
+  const out: string[] = [
     `Strict speaking timeline (${timeline.totalSeconds}s total). One speaker at a time. NEVER overlap voices. Respect each window:`,
-    ...lines,
-    'After the final window, no more speech.',
-  ].join('\n');
+  ];
+  if (timeline.openingBeatSeconds > 0) {
+    out.push(
+      `- 0.0s–${timeline.openingBeatSeconds}s : SILENT BEAT. No speech, no music swell. Hold on the opening framing — characters breathe, react, settle into place. This is dead time before the first line.`,
+    );
+  }
+  out.push(...lines);
+  if (timeline.closingBeatSeconds > 0) {
+    const start = round1(timeline.totalSeconds - timeline.closingBeatSeconds);
+    out.push(
+      `- ${start}s–${timeline.totalSeconds}s : SILENT BEAT. After the final line, hold the frame in silence. No new speech. Let the moment land before the cut. This is the dead time that prevents jarring scene-to-scene chaining.`,
+    );
+  } else {
+    out.push('After the final window, no more speech.');
+  }
+  return out.join('\n');
 }

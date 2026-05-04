@@ -2,13 +2,12 @@
 
 import { Button } from '@/components/ui/button';
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
 import { Camera } from 'lucide-react';
-import { type RefObject } from 'react';
+import { useState, type RefObject } from 'react';
 import { shotPlanPresets, type ShotPlanPreset } from '../_domain/shot-plan-presets';
 
 interface ShotPlanPickerProps {
@@ -85,45 +84,52 @@ export function ShotPlanPicker({
     });
   };
 
+  const [open, setOpen] = useState(false);
+
   return (
-    <TooltipProvider delayDuration={250}>
-      <div className="flex items-center gap-1.5">
-        <Camera className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-          Plan&nbsp;:
-        </span>
-        <div className="flex flex-wrap gap-1">
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 gap-1.5 px-2 text-[11px]"
+          title="Insérer un type de plan caméra sur la ligne courante"
+        >
+          <Camera className="size-3.5" />
+          Plan caméra
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 p-2">
+        <p className="px-1 pb-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+          Type de plan
+        </p>
+        <div className="grid grid-cols-2 gap-1">
           {shotPlanPresets.map((p) => {
             const Icon = p.icon;
             return (
-              <Tooltip key={p.id}>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => apply(p)}
-                    className="h-7 gap-1 px-2 text-[11px]"
-                  >
-                    <Icon className="size-3" />
-                    <span className="font-mono text-[10px] tabular-nums opacity-60">
-                      {p.tag}
-                    </span>
-                    <span>{p.label}</span>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-[240px] text-xs">
-                  <div className="font-medium">
-                    {p.label}{' '}
-                    <span className="opacity-60">({p.abbr})</span>
-                  </div>
-                  <div className="text-muted-foreground">{p.prompt}</div>
-                </TooltipContent>
-              </Tooltip>
+              <Button
+                key={p.id}
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  apply(p);
+                  setOpen(false);
+                }}
+                className="h-auto justify-start gap-1.5 px-2 py-1.5 text-[11px]"
+                title={p.prompt}
+              >
+                <Icon className="size-3 shrink-0" />
+                <span className="font-mono text-[10px] tabular-nums opacity-60">
+                  {p.tag}
+                </span>
+                <span className="truncate">{p.label}</span>
+              </Button>
             );
           })}
         </div>
-      </div>
-    </TooltipProvider>
+      </PopoverContent>
+    </Popover>
   );
 }

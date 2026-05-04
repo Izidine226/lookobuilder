@@ -7,7 +7,7 @@ import type {
   SceneEditViewCharacter,
   SceneEditViewLocation,
 } from '@/data/user/scenes';
-import { Library, MapPin, Sparkles, User } from 'lucide-react';
+import { Library, MapPin, Pencil, Shield, Sparkles, User } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -16,6 +16,7 @@ import {
   type AssetReferenceTarget,
 } from './AssetReferenceModal';
 import type { MentionOption } from './MentionTextarea';
+import { SeedanceDiagnosticDialog } from './SeedanceDiagnosticDialog';
 
 interface LibraryPanelProps {
   projectId: string;
@@ -46,6 +47,7 @@ export function LibraryPanel({
   const [editingTarget, setEditingTarget] = useState<AssetReferenceTarget | null>(
     null,
   );
+  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
 
   const charOptions: MentionOption[] = characters.map((c) => ({
     id: c.id,
@@ -86,28 +88,73 @@ export function LibraryPanel({
       name: source.name,
       description: source.description,
       imageUrl: source.imageUrl,
+      klingElementId: source.klingElementId ?? null,
     });
   };
+
+  /** Pencil overlay — open the modal regardless of whether the asset
+   *  already has a photo. Used to update description, swap photo, or
+   *  sync with the Kling Element Library. */
+  const handleEdit = (option: MentionOption) => {
+    const source =
+      option.kind === 'character'
+        ? characters.find((c) => c.id === option.id)
+        : locations.find((l) => l.id === option.id);
+    if (!source) return;
+    setEditingTarget({
+      kind: option.kind,
+      id: source.id,
+      name: source.name,
+      description: source.description,
+      imageUrl: source.imageUrl,
+      klingElementId: source.klingElementId ?? null,
+    });
+  };
+
+  const hasAnyPhoto = characters.some((c) => c.imageUrl) || locations.some((l) => l.imageUrl);
 
   return (
     <Card className="md:sticky md:top-4 md:h-fit">
       <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <Library className="size-4 text-primary" /> Bibliothèque
-        </CardTitle>
-        <p className="text-[11px] text-muted-foreground">
-          {activeField ? (
-            <>
-              Clic = insère <code>@nom</code> dans{' '}
-              <strong className="text-foreground/80">
-                {activeField === 'action' ? 'Action' : 'Dialogue'}
-              </strong>
-              .
-            </>
-          ) : (
-            'Clique dans Action ou Dialogue, puis sélectionne un asset.'
-          )}
-        </p>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Library className="size-4 text-primary" /> Bibliothèque
+            </CardTitle>
+            <p className="text-[11px] text-muted-foreground">
+              {activeField ? (
+                <>
+                  Clic = insère <code>@nom</code> dans{' '}
+                  <strong className="text-foreground/80">
+                    {activeField === 'action' ? 'Action' : 'Dialogue'}
+                  </strong>
+                  .
+                </>
+              ) : (
+                'Clique dans Action ou Dialogue, puis sélectionne un asset.'
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDiagnosticOpen(true)}
+            disabled={!hasAnyPhoto}
+            title={
+              hasAnyPhoto
+                ? 'Diagnostic Seedance — vérifier quels assets passent la modération'
+                : 'Ajoute au moins un asset avec photo pour lancer le diagnostic'
+            }
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition',
+              hasAnyPhoto
+                ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/20'
+                : 'cursor-not-allowed opacity-40',
+            )}
+          >
+            <Shield className="size-3" />
+            Diagnostic
+          </button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-2 p-2 pt-0">
         <Tabs defaultValue="all" className="w-full">
@@ -133,6 +180,7 @@ export function LibraryPanel({
             <Grid
               options={allOptions}
               onClick={handleClick}
+              onEdit={handleEdit}
               disabled={!activeField}
             />
           </TabsContent>
@@ -140,6 +188,7 @@ export function LibraryPanel({
             <Grid
               options={charOptions}
               onClick={handleClick}
+              onEdit={handleEdit}
               disabled={!activeField}
             />
           </TabsContent>
@@ -147,6 +196,7 @@ export function LibraryPanel({
             <Grid
               options={locOptions}
               onClick={handleClick}
+              onEdit={handleEdit}
               disabled={!activeField}
             />
           </TabsContent>
@@ -165,6 +215,12 @@ export function LibraryPanel({
           router.refresh();
         }}
       />
+      <SeedanceDiagnosticDialog
+        characters={characters}
+        locations={locations}
+        open={diagnosticOpen}
+        onOpenChange={setDiagnosticOpen}
+      />
     </Card>
   );
 }
@@ -172,10 +228,14 @@ export function LibraryPanel({
 function Grid({
   options,
   onClick,
+  onEdit,
   disabled,
 }: {
   options: MentionOption[];
   onClick: (o: MentionOption) => void;
+  /** Open the edit modal for an option that already has a photo (e.g.
+   *  to update the description, swap the photo, or sync to Kling Library). */
+  onEdit: (o: MentionOption) => void;
   /** Disables tiles WITH a photo (insert blocked). Tiles WITHOUT a photo
    *  always remain clickable so the user can fix the missing reference. */
   disabled: boolean;
@@ -191,60 +251,88 @@ function Grid({
     <div className="grid grid-cols-2 gap-1.5">
       {options.map((o) => {
         const missingPhoto = !o.imageUrl;
-        // Insert is gated by `disabled`; the "fix missing photo" path stays
-        // open regardless so the user can always fill the gap.
         const tileDisabled = disabled && !missingPhoto;
         return (
-        <button
-          key={`${o.kind}-${o.id}`}
-          type="button"
-          onClick={() => onClick(o)}
-          disabled={tileDisabled}
-          title={
-            missingPhoto
-              ? `Ajouter une photo de référence pour @${o.name}`
-              : disabled
-                ? 'Clique d\'abord dans Action ou Dialogue'
-                : `Insérer @${o.name}`
-          }
-          className={cn(
-            'group relative aspect-square overflow-hidden rounded-md border bg-muted transition',
-            tileDisabled
-              ? 'cursor-not-allowed opacity-60'
-              : 'border-border hover:border-primary/60 hover:ring-2 hover:ring-primary/20',
-            missingPhoto && 'ring-1 ring-yellow-500/50',
-          )}
-        >
-          {o.imageUrl ? (
-            <Image
-              src={o.imageUrl}
-              alt={o.name}
-              fill
-              sizes="120px"
-              className="object-cover"
-              unoptimized
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-              {o.kind === 'character' ? (
-                <User className="size-4" />
-              ) : (
-                <MapPin className="size-4" />
+          <div
+            key={`${o.kind}-${o.id}`}
+            className={cn(
+              'group relative aspect-square overflow-hidden rounded-md border bg-muted transition',
+              tileDisabled
+                ? 'opacity-60'
+                : 'border-border hover:border-primary/60 hover:ring-2 hover:ring-primary/20',
+              missingPhoto && 'ring-1 ring-yellow-500/50',
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => onClick(o)}
+              disabled={tileDisabled}
+              title={
+                missingPhoto
+                  ? `Ajouter une photo de référence pour @${o.name}`
+                  : disabled
+                    ? 'Clique d\'abord dans Action ou Dialogue'
+                    : `Insérer @${o.name}`
+              }
+              className={cn(
+                'absolute inset-0 z-0',
+                tileDisabled ? 'cursor-not-allowed' : 'cursor-pointer',
               )}
+              aria-label={
+                missingPhoto
+                  ? `Ajouter une photo pour ${o.name}`
+                  : `Insérer @${o.name}`
+              }
+            />
+            {o.imageUrl ? (
+              <Image
+                src={o.imageUrl}
+                alt={o.name}
+                fill
+                sizes="120px"
+                className="pointer-events-none object-cover"
+                unoptimized
+              />
+            ) : (
+              <div className="pointer-events-none flex h-full w-full items-center justify-center text-muted-foreground">
+                {o.kind === 'character' ? (
+                  <User className="size-4" />
+                ) : (
+                  <MapPin className="size-4" />
+                )}
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-1.5 py-1">
+              <span className="block truncate text-[10px] font-medium text-white">
+                <span className="opacity-60">@</span>
+                {o.name}
+              </span>
             </div>
-          )}
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-1.5 py-1">
-            <span className="block truncate text-[10px] font-medium text-white">
-              <span className="opacity-60">@</span>
-              {o.name}
-            </span>
+            {!o.imageUrl && (
+              <span className="pointer-events-none absolute right-1 top-1 rounded bg-yellow-500/80 px-1 py-0.5 text-[8px] font-bold text-black">
+                !
+              </span>
+            )}
+            {/* Pencil overlay — opens the AssetReferenceModal so the user
+                can edit the description / swap the photo / sync with the
+                Kling Element Library. Only shown for tiles that already
+                have a photo (the missing-photo case opens the modal via
+                the main click already). */}
+            {!missingPhoto && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit(o);
+                }}
+                title={`Éditer @${o.name}`}
+                aria-label={`Éditer @${o.name}`}
+                className="absolute right-1 top-1 z-10 rounded bg-black/60 p-1 text-white opacity-0 backdrop-blur transition group-hover:opacity-100 hover:bg-black/80"
+              >
+                <Pencil className="size-3" />
+              </button>
+            )}
           </div>
-          {!o.imageUrl && (
-            <span className="absolute right-1 top-1 rounded bg-yellow-500/80 px-1 py-0.5 text-[8px] font-bold text-black">
-              !
-            </span>
-          )}
-        </button>
         );
       })}
     </div>

@@ -17,8 +17,13 @@ export interface SceneKeyframeReference {
   description: string;
   /** Data URL or remote URL of the reference photo. */
   imageUrl: string;
-  /** Whether this is a character or a location — drives prompt phrasing. */
-  kind: 'character' | 'location';
+  /** Whether this is a character, a location, or a continuity anchor.
+   *  - 'character' / 'location' : catalog identity — keep facial features,
+   *    decor, etc. consistent.
+   *  - 'continuity' : a previously-validated frame of the SAME shot (e.g.
+   *    the start frame, when generating the end frame). The model must
+   *    treat it as a "later moment" rendering, not as a separate subject. */
+  kind: 'character' | 'location' | 'continuity';
 }
 
 export interface SceneKeyframeInput {
