@@ -91,3 +91,94 @@ For open source projects, say how it is licensed.
 
 ## Project status
 If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+
+***
+
+# 🚀 Étude de Rentabilité & Architecture Serveur (IA Vidéo)
+
+Pour passer du stade de prototype à une application en ligne rentable, LookoBuilder doit maîtriser ses coûts marginaux. La génération de vidéos IA étant le service cloud le plus cher actuellement, voici une étude comparative détaillée (chiffrée et sourcée) pour la prise de décision.
+
+---
+
+## 1. Comparatif des API (Texte, Image, Vidéo)
+
+L'objectif est de remplacer les modèles coûteux par des modèles aux performances équivalentes mais dont le coût par appel est radicalement inférieur.
+
+### A. Génération de Texte & Découpage de Scènes (LLMs)
+L'IA textuelle analyse l'histoire et extrait les scènes. Le coût se mesure en "1 Million de tokens" (environ 750 000 mots).
+
+| Fournisseur | Modèle | Coût (1M Tokens Input/Output) | Vitesse | Lien API |
+| :--- | :--- | :--- | :--- | :--- |
+| **Google** (Actuel) | Gemini 1.5 Pro | ~3.50$ / 10.50$ | Moyenne | [aistudio.google.com](https://aistudio.google.com/) |
+| **Google** | Gemini 1.5 Flash | ~0.075$ / 0.30$ | Très Rapide | [aistudio.google.com](https://aistudio.google.com/) |
+| **Groq** | Llama 3 (Meta) | **~0.05$ / 0.08$** | **Instantanée** | [console.groq.com](https://console.groq.com/) |
+| **Together AI** | Llama 3.1 70B | ~0.88$ / 0.88$ | Rapide | [together.ai](https://www.together.ai/) |
+| **xAI** | Grok-2 | ~5.00$ / 10.00$ | Moyenne | [console.x.ai](https://console.x.ai/) |
+
+**Recommandation :** Migrer le "Story Decomposer" vers **Groq (Llama 3)** ou **Gemini Flash**. Le coût textuel devient presque nul (moins de 0.0001$ par histoire générée).
+
+### B. Génération d'Images de base (Start/End Frames)
+L'image de départ donne la direction artistique à la vidéo.
+
+| Fournisseur | Modèle | Coût pour 1000 images | Qualité | Lien API |
+| :--- | :--- | :--- | :--- | :--- |
+| **OpenAI** | DALL-E 3 | ~40.00$ (0.04$/img) | Excellente | [platform.openai.com](https://platform.openai.com/) |
+| **fal.ai** | Flux.1 Pro | ~25.00$ (0.025$/img) | Hyper-réaliste | [fal.ai/models/flux-pro](https://fal.ai/models/flux-pro) |
+| **fal.ai** | **Flux.1 Schnell** | **~1.50$ (0.0015$/img)** | Excellente (Rapide) | [fal.ai/models/flux-schnell](https://fal.ai/models/flux/schnell) |
+
+**Recommandation :** Utiliser **fal.ai (Flux.1 Schnell)** via API Serverless. C'est 26x moins cher que DALL-E 3 pour une qualité photographique souvent supérieure.
+
+### C. Génération de Vidéos (Le gouffre financier)
+Générer 5 secondes de vidéo IA de haute qualité coûte très cher via les API commerciales.
+
+| Fournisseur | Modèle | Coût par vidéo (5s) | Rendu | Lien API |
+| :--- | :--- | :--- | :--- | :--- |
+| **Runway** | Gen-3 Alpha | ~0.40$ (40 centimes) | Ultra-réaliste | [runwayml.com/api](https://runwayml.com/api) |
+| **Luma** | Dream Machine | ~0.32$ (32 centimes) | Rapide, Fluide | [lumalabs.ai/api](https://lumalabs.ai/api) |
+| **Kling AI** | Kling Standard | **~0.10$ à 0.15$** | Très cohére nt | [klingai.com](https://klingai.com) |
+
+**Bilan API Vidéo :** L'API Kling est actuellement le meilleur rapport qualité/prix du marché commercial. Cependant, à 0.10$ la vidéo, un projet de 10 scènes coûte 1.00$ de frais directs.
+
+---
+
+## 2. Le passage à la Rentabilité Massive : Le Self-Hosting (GPU dédiés)
+
+Pour briser le plafond de verre des coûts d'API, l'industrie passe au "Self-Hosting" : louer des cartes graphiques au mois et y faire tourner des modèles vidéo **Open Source** gratuits (ex: *CogVideoX-5B*, *LTX-Video*, *Stable Video Diffusion*).
+
+### Coût des serveurs GPU Cloud (Location à l'heure)
+
+| Fournisseur GPU | Carte Graphique | VRAM | Coût Horaire | Lien | Capacité mensuelle estimée* |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **RunPod** | RTX 4090 | 24 GB | **~0.44$ / h** | [runpod.io](https://www.runpod.io/) | ~10 000 vidéos générées |
+| **Lambda Labs** | NVIDIA A100 | 40 GB | ~1.10$ / h | [lambdalabs.com](https://lambdalabs.com/) | ~15 000 vidéos générées |
+| **AWS (Amazon)** | NVIDIA A100 | 40 GB | ~4.00$ / h | [aws.amazon.com/ec2](https://aws.amazon.com/ec2/instance-types/) | (Idéal pour les très grands comptes) |
+
+*\*Estimation : Un serveur RTX 4090 tournant 24h/24 coûte environ **316$ / mois**. Si un modèle vidéo open source met 3 minutes à générer une vidéo, le serveur peut générer 14 400 vidéos par mois.*
+
+### Le calcul ROI (Retour sur Investissement) :
+* **Via API Kling (14 400 vidéos) :** 14 400 x 0.10$ = **1 440$ / mois** de facture d'API.
+* **Via Serveur RunPod (14 400 vidéos) :** Location fixe = **316$ / mois**.
+* **Gain net :** L'hébergement de votre propre IA sur RunPod vous fait économiser **1 124$ par mois** et fait chuter le coût par vidéo à **0.02$**.
+
+---
+
+## 3. Stratégie Produit & Business Model
+
+Pour éviter la banqueroute, LookoBuilder doit appliquer ces règles strictes avant la mise en production :
+
+### Règle 1 : L'économie de calcul (Architecture UI)
+* Maintenir et forcer la fonctionnalité actuelle : **Extraire la dernière frame** de la scène N-1 pour faire la scène N. Cela évite un appel à l'API d'image.
+* Forcer l'utilisateur à valider fermement ses "Start Frames" avant d'afficher le bouton "Générer la vidéo". Ne jamais lancer une génération vidéo automatiquement.
+
+### Règle 2 : Vendre des "Crédits", pas des forfaits
+* Ne jamais proposer de "Générations illimitées pour 15€/mois". Un seul utilisateur intensif vous fera perdre de l'argent.
+* **Exemple de tarification :**
+  * Vendre 1000 crédits pour 15€.
+  * Une génération Image (fal.ai) = 1 crédit.
+  * Une génération Vidéo HD (Kling) = 30 crédits.
+  * Le coût réel d'une vidéo HD est de 0.10€. Vous vendez 30 crédits (0.45€). **Marge brute : ~75%.**
+
+### Règle 3 : Le modèle "Freemium" filtré
+* Les utilisateurs gratuits ne doivent **pas** consommer vos appels à l'API Kling (0.10$).
+* **Solution :** Les utilisateurs gratuits voient leurs requêtes vidéo envoyées vers votre propre serveur RunPod (LTX-Video ou CogVideoX) qui génère des vidéos en 480p avec le logo LookoBuilder incrusté. Le coût unitaire pour vous est de 0.02$.
+* Pour passer à la qualité Studio (Kling HD, 1080p, sans logo), l'utilisateur doit payer un abonnement Premium.

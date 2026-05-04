@@ -88,6 +88,7 @@ export function LibraryPanel({
       name: source.name,
       description: source.description,
       imageUrl: source.imageUrl,
+      visualDescriptor: source.visualDescriptor ?? null,
       klingElementId: source.klingElementId ?? null,
     });
   };
@@ -107,6 +108,7 @@ export function LibraryPanel({
       name: source.name,
       description: source.description,
       imageUrl: source.imageUrl,
+      visualDescriptor: source.visualDescriptor ?? null,
       klingElementId: source.klingElementId ?? null,
     });
   };

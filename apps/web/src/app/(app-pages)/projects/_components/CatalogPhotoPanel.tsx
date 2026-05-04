@@ -5,13 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
-import {
-  createCharacterAction,
-  createLocationAction,
-  updateCharacterAction,
-  updateLocationAction,
-} from '@/data/user/projects';
-import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import { describeCharacterAction, updateCharacterAction, updateLocationAction } from '@/data/user/projects';
+import { ImagePlus, Plus, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { resizeImageToDataUrl } from './lib/resize-image';
 import Image from 'next/image';
 import { useRef, useState, useTransition } from 'react';
@@ -121,7 +116,8 @@ function TileGrid({
           name: res.data.name,
           description: res.data.description,
           imageUrl: null,
-        });
+          visualDescriptor: null,
+        } as Entry as T);
       } else if (res?.serverError) {
         toast.error(res.serverError);
       }
@@ -196,8 +192,10 @@ function EntryEditor({
   // so initial state is always in sync with the current entry.
   const [name, setName] = useState(entry.name);
   const [description, setDescription] = useState(entry.description);
+  const [visualDescriptor, setVisualDescriptor] = useState(entry.visualDescriptor ?? '');
   const [imageUrl, setImageUrl] = useState<string | null>(entry.imageUrl);
   const [isPending, startTransition] = useTransition();
+  const [isAnalyzing, startAnalyzing] = useTransition();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const onFile = async (file: File) => {
@@ -222,9 +220,10 @@ function EntryEditor({
         name,
         description,
         imageUrl,
+        visualDescriptor: visualDescriptor || null,
       });
       if (res?.data?.id) {
-        onPatch({ ...entry, name, description, imageUrl });
+        onPatch({ ...entry, name, description, imageUrl, visualDescriptor: visualDescriptor || null });
         toast.success('Enregistré');
       } else if (res?.serverError) {
         toast.error(res.serverError);
@@ -284,17 +283,61 @@ function EntryEditor({
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label>Description visuelle</Label>
+            <div className="flex items-center justify-between">
+              <Label>Description visuelle (pour l'IA)</Label>
+              <Button
+                variant="outline"
+                size="sm"
+                className={cn(
+                  "h-8 gap-2 text-xs transition-all shadow-sm",
+                  !imageUrl 
+                    ? "opacity-50 cursor-not-allowed bg-muted/50" 
+                    : "hover:bg-primary/10 hover:text-primary hover:border-primary/50 border-primary/20 bg-primary/5 text-primary/80"
+                )}
+                disabled={!imageUrl || isAnalyzing}
+                onClick={() => {
+                  if (!imageUrl) return;
+                  startAnalyzing(async () => {
+                    const res = await describeCharacterAction({
+                      id: entry.id,
+                      kind,
+                      imageUrl,
+                      name,
+                    });
+                    if (res?.data?.descriptor) {
+                      setVisualDescriptor(res.data.descriptor);
+                      toast.success('Description générée ! N\'oublie pas d\'enregistrer.');
+                    } else if (res?.serverError) {
+                      toast.error(res.serverError);
+                    }
+                  });
+                }}
+              >
+                {isAnalyzing ? (
+                  <span className="animate-pulse">Analyse...</span>
+                ) : (
+                  <>
+                    <Sparkles className="size-3" />
+                    Baguette magique
+                  </>
+                )}
+              </Button>
+            </div>
+            <Input
+              value={visualDescriptor}
+              onChange={(e) => setVisualDescriptor(e.target.value)}
+              placeholder="Description générée ou saisie manuelle..."
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>Notes / Biographie</Label>
             <Textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={placeholder}
-              rows={4}
+              rows={3}
             />
-            <p className="text-[11px] text-muted-foreground">
-              Cette description est utilisée pour garder le personnage/lieu
-              cohérent d'une scène à l'autre.
-            </p>
           </div>
         </div>
       </div>

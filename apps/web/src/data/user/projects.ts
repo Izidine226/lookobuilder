@@ -91,13 +91,13 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     supabase
       .from('characters')
       // biome-ignore lint/suspicious/noExplicitAny: image_url pending gen-types
-      .select('id, name, description, image_url' as any)
+      .select('id, name, description, image_url, visual_descriptor' as any)
       .eq('series_id', id)
       .order('created_at', { ascending: true }),
     supabase
       .from('locations')
       // biome-ignore lint/suspicious/noExplicitAny: image_url pending gen-types
-      .select('id, name, description, image_url' as any)
+      .select('id, name, description, image_url, visual_descriptor' as any)
       .eq('series_id', id)
       .order('created_at', { ascending: true }),
   ]);
@@ -145,6 +145,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     name: c.name,
     description: c.description ?? '',
     imageUrl: c.image_url ?? null,
+    visualDescriptor: c.visual_descriptor ?? null,
   }));
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped rows
@@ -153,6 +154,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     name: l.name,
     description: l.description ?? '',
     imageUrl: l.image_url ?? null,
+    visualDescriptor: l.visual_descriptor ?? null,
   }));
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped series row
@@ -628,6 +630,7 @@ const catalogPatchSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   imageUrl: z.string().nullable().optional(),
+  visualDescriptor: z.string().nullable().optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -721,6 +724,9 @@ export const updateCharacterAction = authActionClient
     if (parsedInput.name !== undefined) patch.name = parsedInput.name;
     if (parsedInput.description !== undefined) patch.description = parsedInput.description;
     if (parsedInput.imageUrl !== undefined) patch.image_url = parsedInput.imageUrl;
+    if (parsedInput.visualDescriptor !== undefined) {
+      patch.visual_descriptor = parsedInput.visualDescriptor;
+    }
     const { error } = await supabase
       .from('characters')
       .update(patch)
@@ -739,6 +745,9 @@ export const updateLocationAction = authActionClient
     if (parsedInput.name !== undefined) patch.name = parsedInput.name;
     if (parsedInput.description !== undefined) patch.description = parsedInput.description;
     if (parsedInput.imageUrl !== undefined) patch.image_url = parsedInput.imageUrl;
+    if (parsedInput.visualDescriptor !== undefined) {
+      patch.visual_descriptor = parsedInput.visualDescriptor;
+    }
     const { error } = await supabase
       .from('locations')
       .update(patch)
@@ -746,6 +755,29 @@ export const updateLocationAction = authActionClient
     if (error) throw new Error(error.message);
     revalidatePath(`/projects/${parsedInput.projectId}`);
     return { id: parsedInput.id };
+  });
+
+export const describeCharacterAction = authActionClient
+  .schema(
+    z.object({
+      id: z.string().uuid(),
+      kind: z.enum(['character', 'location']),
+      imageUrl: z.string(),
+      name: z.string(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const { GeminiCharacterDescriber } = await import(
+      '../../app/(app-pages)/projects/_domain/providers/gemini-character-describer'
+    );
+    const describer = new GeminiCharacterDescriber();
+    const { descriptor } = await describer.describe({
+      imageUrl: parsedInput.imageUrl,
+      name: parsedInput.name,
+      kind: parsedInput.kind,
+    });
+
+    return { descriptor };
   });
 
 const catalogCreateSchema = z.object({

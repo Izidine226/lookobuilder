@@ -224,6 +224,7 @@ export function SceneVideoPanel({
     }
   };
   const [video, setVideo] = useState(initialVideo);
+  const [videoLanguage, setVideoLanguage] = useState(initialVideo.language);
   const [submitting, setSubmitting] = useState(false);
 
   // Persisted trim window. Local copy is updated on save (via the dialog)
@@ -581,6 +582,29 @@ export function SceneVideoPanel({
                 ))}
               </select>
             )}
+            <select
+              aria-label="Langue du dialogue"
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+              value={videoLanguage}
+              onChange={async (e) => {
+                const next = e.target.value;
+                setVideoLanguage(next);
+                try {
+                  await updateSceneAction({
+                    id: sceneId,
+                    projectId,
+                    videoLanguage: next,
+                  });
+                  toast.success(`Langue passée en ${next === 'fr' ? 'Français' : 'Anglais'}`);
+                } catch {
+                  toast.error('Échec de la mise à jour de la langue');
+                }
+              }}
+              disabled={submitting || isPolling}
+            >
+              <option value="en">🇺🇸 EN</option>
+              <option value="fr">🇫🇷 FR</option>
+            </select>
             <DurationPicker
               value={duration}
               durations={availableDurations}

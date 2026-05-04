@@ -13,6 +13,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  describeCharacterAction,
   generateAssetReferenceAction,
   updateCharacterAction,
   updateLocationAction,
@@ -46,6 +47,7 @@ export interface AssetReferenceTarget {
   name: string;
   description: string;
   imageUrl: string | null;
+  visualDescriptor: string | null;
   /** Set when the asset has been pushed to the Kling Element Library.
    *  Drives the "Sync / Unlink" button state in the modal footer. */
   klingElementId?: string | null;
@@ -77,11 +79,13 @@ export function AssetReferenceModal({
 }: AssetReferenceModalProps) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [visualDescriptor, setVisualDescriptor] = useState('');
   const [tab, setTab] = useState<'upload' | 'generate'>('upload');
   const [pickedImage, setPickedImage] = useState<string | null>(null);
   const [aiVariants, setAiVariants] = useState<string[]>([]);
   const [count, setCount] = useState(2);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isKlingSyncing, setIsKlingSyncing] = useState(false);
   const [klingElementId, setKlingElementId] = useState<string | null>(null);
@@ -131,6 +135,7 @@ export function AssetReferenceModal({
   const reset = () => {
     setName('');
     setDescription('');
+    setVisualDescriptor('');
     setTab('upload');
     setPickedImage(null);
     setAiVariants([]);
@@ -138,9 +143,12 @@ export function AssetReferenceModal({
   };
 
   // Sync local form state when target changes.
-  if (target && name === '' && description === '' && pickedImage === null) {
+  const lastIdRef = useRef<string | null>(null);
+  if (target && target.id !== lastIdRef.current) {
+    lastIdRef.current = target.id;
     setName(target.name);
     setDescription(target.description);
+    setVisualDescriptor(target.visualDescriptor ?? '');
     setPickedImage(target.imageUrl);
     setKlingElementId(target.klingElementId ?? null);
     if (!target.imageUrl) setTab('generate');
@@ -214,6 +222,7 @@ export function AssetReferenceModal({
         name: name.trim(),
         description: description.trim(),
         imageUrl: pickedImage,
+        visualDescriptor: visualDescriptor.trim() || null,
       });
       if (res?.serverError) {
         toast.error(res.serverError);
@@ -277,17 +286,66 @@ export function AssetReferenceModal({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="asset-desc">
-                  Description visuelle{' '}
-                  <span className="font-normal text-[11px] text-muted-foreground">
-                    (utilisée par l'IA si génération)
-                  </span>
-                </Label>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="asset-visual-desc">Description visuelle (IA)</Label>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                      'h-7 gap-1.5 text-[10px] transition-all shadow-sm',
+                      !pickedImage
+                        ? 'opacity-50 cursor-not-allowed bg-muted/50'
+                        : 'hover:bg-primary/10 hover:text-primary hover:border-primary/50 border-primary/20 bg-primary/5 text-primary/80',
+                    )}
+                    disabled={!pickedImage || isAnalyzing}
+                    onClick={async () => {
+                      if (!pickedImage) return;
+                      setIsAnalyzing(true);
+                      try {
+                        const res = await describeCharacterAction({
+                          id: target.id,
+                          kind: target.kind,
+                          imageUrl: pickedImage,
+                          name,
+                        });
+                        if (res?.data?.descriptor) {
+                          setVisualDescriptor(res.data.descriptor);
+                          toast.success('Description générée !');
+                        } else if (res?.serverError) {
+                          toast.error(res.serverError);
+                        }
+                      } catch (err) {
+                        toast.error(
+                          err instanceof Error ? err.message : 'Échec analyse',
+                        );
+                      } finally {
+                        setIsAnalyzing(false);
+                      }
+                    }}
+                  >
+                    {isAnalyzing ? (
+                      <Spinner className="size-3" />
+                    ) : (
+                      <Sparkles className="size-3" />
+                    )}
+                    Baguette magique
+                  </Button>
+                </div>
+                <Input
+                  id="asset-visual-desc"
+                  value={visualDescriptor}
+                  onChange={(e) => setVisualDescriptor(e.target.value)}
+                  placeholder="Description physique courte (ex: homme âgé avec chapeau)..."
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="asset-desc">Notes / Biographie</Label>
                 <Textarea
                   id="asset-desc"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  rows={3}
+                  rows={2}
                   placeholder={
                     target.kind === 'character'
                       ? 'femme 30 ans, rousse, veste jean, regard déterminé'

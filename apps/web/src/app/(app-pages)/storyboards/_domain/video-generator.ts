@@ -74,6 +74,9 @@ export interface AnimateInput {
      *  adapter uses it in `element_list[]` instead of re-uploading the
      *  URL — better identity stability across many generations. */
     libraryElementId?: string;
+    /** The identity description (e.g. "bearded man") used by providers like
+     *  Grok to help identify the subject in the scene if names are not enough. */
+    visualDescriptor?: string | null;
   }>;
   /** What should happen on screen — short English sentence. */
   motionPrompt: string;
