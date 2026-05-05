@@ -1,6 +1,16 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { NextConfig } from "next";
 
+const webPackageJsonPath = path.join(process.cwd(), "package.json");
+const webPackage = JSON.parse(
+  readFileSync(webPackageJsonPath, "utf8"),
+) as { version: string };
+
 const config: NextConfig = {
+  env: {
+    NEXT_PUBLIC_APP_VERSION: webPackage.version,
+  },
   cacheComponents: true,
   experimental: {
     // Reference photos are sent as data URLs through server actions. They're

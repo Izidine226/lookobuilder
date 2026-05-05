@@ -130,6 +130,12 @@ const Footer = () => {
               >
                 Terms &amp; Conditions
               </Link>
+              <Link
+                href="/changelog"
+                className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+              >
+                Nouveautés / Changelog
+              </Link>
             </nav>
           </div>
         </div>

@@ -22,6 +22,15 @@ test.describe.parallel('Anonymous user public pages', () => {
     ).toBeVisible();
   });
 
+  test('can access the changelog page', async ({ page }) => {
+    await page.goto('/changelog');
+
+    await expect(page).toHaveURL('/changelog');
+    await expect(
+      page.getByRole('heading', { level: 1, name: /nouveautés/i })
+    ).toBeVisible();
+  });
+
   test('can access the login page', async ({ page }) => {
     await page.goto('/login');
 

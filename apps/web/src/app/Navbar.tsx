@@ -40,6 +40,12 @@ export default function Navbar() {
           >
             À propos / About
           </Link>
+          <Link
+            href="/changelog"
+            style={{ color: 'var(--looko-fg-2)', textDecoration: 'none' }}
+          >
+            Nouveautés
+          </Link>
         </nav>
 
         <div

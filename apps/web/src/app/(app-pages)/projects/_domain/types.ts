@@ -47,6 +47,7 @@ export interface ProjectCharacter {
   name: string;
   description: string;
   imageUrl: string | null;
+  visualDescriptor: string | null;
 }
 
 export interface ProjectLocation {
@@ -54,6 +55,7 @@ export interface ProjectLocation {
   name: string;
   description: string;
   imageUrl: string | null;
+  visualDescriptor: string | null;
 }
 
 export interface ProjectDetail {

@@ -1,4 +1,4 @@
-'use server';
+"use server";
 
 /**
  * Scene-level server actions for the Projects feature.
@@ -10,11 +10,11 @@
  * - updateProjectStyleAction : project-level style picker.
  */
 
-import { authActionClient } from '@/lib/safe-action';
-import { createSupabaseClient } from '@/supabase-clients/server';
-import { GoogleGenAI, Type } from '@google/genai';
-import { revalidatePath } from 'next/cache';
-import { z } from 'zod';
+import { authActionClient } from "@/lib/safe-action";
+import { createSupabaseClient } from "@/supabase-clients/server";
+import { GoogleGenAI, Type } from "@google/genai";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import {
   getImageEditor,
   getVideoProvider,
@@ -23,26 +23,27 @@ import {
   listConfiguredImageEditors,
   type VideoProviderId,
   videoProviders,
-} from '@/app/(app-pages)/storyboards/_domain/ai-registry';
-import type { EditImageReference } from '@/app/(app-pages)/projects/_domain/image-editor';
-import { compileSceneToOmni } from '@/app/(app-pages)/projects/_domain/omni-compiler';
-import { translateToEnglish } from '@/app/(app-pages)/projects/_domain/translate-to-english';
-import { NanoBananaSceneImageGenerator } from '@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator';
-import { GeminiPromptEnhancer } from '@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer';
-import type { PromptEnhancer } from '@/app/(app-pages)/projects/_domain/prompt-enhancer';
+} from "@/app/(app-pages)/storyboards/_domain/ai-registry";
+import type { EditImageReference } from "@/app/(app-pages)/projects/_domain/image-editor";
+import { compileSceneToOmni } from "@/app/(app-pages)/projects/_domain/omni-compiler";
+import { translateToEnglish } from "@/app/(app-pages)/projects/_domain/translate-to-english";
+import { NanoBananaSceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator";
+import { GeminiPromptEnhancer } from "@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer";
+import type { PromptEnhancer } from "@/app/(app-pages)/projects/_domain/prompt-enhancer";
 import type {
   SceneImageGenerator,
   SceneKeyframeReference,
-} from '@/app/(app-pages)/projects/_domain/scene-image-generator';
-import { stylePresetById } from '@/app/(app-pages)/projects/_domain/style-presets';
+} from "@/app/(app-pages)/projects/_domain/scene-image-generator";
+import { stylePresetById } from "@/app/(app-pages)/projects/_domain/style-presets";
+import { logVideoGeneration } from "@/app/(app-pages)/storyboards/_domain/video-generation-logger";
 
-const MODEL = 'gemini-2.5-flash';
+const MODEL = "gemini-2.5-flash";
 /** Heavier model reserved for tasks where Flash is too lazy to follow
  *  nuanced instructions — currently the cross-zone scene rewrite (action +
  *  dialogue + camera plan together). Pro reasons through conflicting
  *  constraints (continuity rule vs explicit user instruction) instead of
  *  taking the shortcut of inverting the input. */
-const MODEL_REASONING = 'gemini-2.5-pro';
+const MODEL_REASONING = "gemini-2.5-pro";
 
 // ---------------------------------------------------------------------------
 // Scene loader (used by /projects/[id]/scenes/[sceneId])
@@ -53,6 +54,7 @@ export interface SceneEditViewCharacter {
   name: string;
   description: string;
   imageUrl: string | null;
+  visualDescriptor: string | null;
   /** Set when the character has been pushed to the Kling Element Library
    *  — surfaces in the AssetReferenceModal as a "synced / unlink" state. */
   klingElementId?: string | null;
@@ -63,15 +65,16 @@ export interface SceneEditViewLocation {
   name: string;
   description: string;
   imageUrl: string | null;
+  visualDescriptor: string | null;
   klingElementId?: string | null;
 }
 
 export type SceneVideoStatus =
-  | 'idle'
-  | 'queued'
-  | 'processing'
-  | 'ready'
-  | 'error';
+  | "idle"
+  | "queued"
+  | "processing"
+  | "ready"
+  | "error";
 
 export interface SceneEditViewVideoState {
   status: SceneVideoStatus;
@@ -79,6 +82,8 @@ export interface SceneEditViewVideoState {
   provider: string | null;
   jobId: string | null;
   error: string | null;
+  /** Language for lip-sync and deciding whether to skip translation ('en', 'fr'). */
+  language: string;
   /** Duration in seconds the user picked at submit time. Drives the
    *  subtitle (SRT/VTT) timeline so the cues align with the audio. */
   durationSeconds: number | null;
@@ -89,7 +94,7 @@ export interface SceneEditViewVideoState {
   trimEnd: number | null;
 }
 
-export type SceneImageStatus = 'idle' | 'generating' | 'ready' | 'error';
+export type SceneImageStatus = "idle" | "generating" | "ready" | "error";
 
 export interface SceneImageVariant {
   url: string;
@@ -107,7 +112,7 @@ export interface SceneEditViewImageState {
 }
 
 /** Which keyframe a generation/import/selection targets. */
-export type SceneFrame = 'start' | 'end';
+export type SceneFrame = "start" | "end";
 
 export interface EpisodeSceneRef {
   id: string;
@@ -166,18 +171,18 @@ export interface SceneEditView {
 
 const FRAME_COLS = {
   start: {
-    url: 'start_image_url',
-    status: 'start_image_status',
-    variants: 'start_image_variants',
-    hint: 'start_image_hint',
-    error: 'start_image_error',
+    url: "start_image_url",
+    status: "start_image_status",
+    variants: "start_image_variants",
+    hint: "start_image_hint",
+    error: "start_image_error",
   },
   end: {
-    url: 'end_image_url',
-    status: 'end_image_status',
-    variants: 'end_image_variants',
-    hint: 'end_image_hint',
-    error: 'end_image_error',
+    url: "end_image_url",
+    status: "end_image_status",
+    variants: "end_image_variants",
+    hint: "end_image_hint",
+    error: "end_image_error",
   },
 } as const;
 
@@ -213,7 +218,7 @@ function parseLastDialogueLine(dialogue: string): {
 } {
   if (!dialogue.trim()) return { speaker: null, line: null };
   const lines = dialogue
-    .split('\n')
+    .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -238,10 +243,10 @@ function readVariants(raw: any): SceneImageVariant[] {
   // biome-ignore lint/suspicious/noExplicitAny: untyped jsonb
   const arr: any[] = Array.isArray(raw) ? raw : [];
   return arr
-    .filter((v) => typeof v?.url === 'string')
+    .filter((v) => typeof v?.url === "string")
     .map((v) => ({
       url: v.url,
-      createdAt: typeof v.createdAt === 'number' ? v.createdAt : Date.now(),
+      createdAt: typeof v.createdAt === "number" ? v.createdAt : Date.now(),
     }));
 }
 
@@ -249,11 +254,11 @@ function readVariants(raw: any): SceneImageVariant[] {
 function readFrameState(row: any, frame: SceneFrame): SceneEditViewImageState {
   const c = FRAME_COLS[frame];
   return {
-    status: (row[c.status] ?? 'idle') as SceneImageStatus,
+    status: (row[c.status] ?? "idle") as SceneImageStatus,
     selectedUrl: row[c.url] ?? null,
     variants: readVariants(row[c.variants]),
     error: row[c.error] ?? null,
-    hint: typeof row[c.hint] === 'string' ? row[c.hint] : '',
+    hint: typeof row[c.hint] === "string" ? row[c.hint] : "",
   };
 }
 
@@ -262,17 +267,17 @@ export async function getSceneEditView(
 ): Promise<SceneEditView | null> {
   const supabase = await createSupabaseClient();
   const { data, error } = await supabase
-    .from('scenes')
+    .from("scenes")
     // biome-ignore lint/suspicious/noExplicitAny: action/dialogue/image/video cols
     .select(
       `id, title, action, dialogue, action_plan, opening_beat_seconds, closing_beat_seconds, series_id, episode_id,
        start_image_url, start_image_status, start_image_variants, start_image_error, start_image_hint,
        end_image_url, end_image_status, end_image_variants, end_image_error, end_image_hint,
-       video_url, video_status, video_provider, video_job_id, video_error, video_duration_seconds, video_start_seconds, video_end_seconds,
+       video_url, video_status, video_provider, video_job_id, video_error, video_duration_seconds, video_start_seconds, video_end_seconds, video_language,
        series:series(style),
        episode:episodes(title)` as any,
     )
-    .eq('id', sceneId)
+    .eq("id", sceneId)
     .maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) return null;
@@ -284,116 +289,125 @@ export async function getSceneEditView(
   // Also fetch sibling scenes in the same episode for prev/next navigation.
   const [charsRes, locsRes, episodeScenesRes] = await Promise.all([
     supabase
-      .from('characters')
+      .from("characters")
       // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id not yet in narrow type
-      .select('id, name, description, image_url, kling_element_id' as any)
-      .eq('series_id', row.series_id)
-      .order('created_at', { ascending: true })
+      .select(
+        "id, name, description, image_url, kling_element_id, visual_descriptor" as any,
+      )
+      .eq("series_id", row.series_id)
+      .order("created_at", { ascending: true })
       .limit(50),
     supabase
-      .from('locations')
+      .from("locations")
       // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id not yet in narrow type
-      .select('id, name, description, image_url, kling_element_id' as any)
-      .eq('series_id', row.series_id)
-      .order('created_at', { ascending: true })
+      .select(
+        "id, name, description, image_url, kling_element_id, visual_descriptor" as any,
+      )
+      .eq("series_id", row.series_id)
+      .order("created_at", { ascending: true })
       .limit(50),
     // Sibling scenes of the same episode — feed the prev/next nav AND the
     // left-side scene-nav sidebar (thumbnails per scene).
     supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url + order_index pending sync
       .select(
-        'id, title, created_at, start_image_url, video_url, video_end_seconds, order_index, dialogue, action_plan' as any,
+        "id, title, created_at, start_image_url, video_url, video_end_seconds, order_index, dialogue, action_plan" as any,
       )
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
-      .eq('episode_id' as any, row.episode_id)
+      .eq("episode_id" as any, row.episode_id)
       // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
-      .order('order_index' as any, { ascending: true })
-      .order('created_at', { ascending: true }),
+      .order("order_index" as any, { ascending: true })
+      .order("created_at", { ascending: true }),
   ]);
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
-  const episodeScenes: EpisodeSceneRef[] = ((episodeScenesRes?.data ?? []) as any[]).map(
-    (s, i) => {
-      const lastDialogue = parseLastDialogueLine(
-        typeof s.dialogue === 'string' ? s.dialogue : '',
-      );
-      const planRaw = typeof s.action_plan === 'string' ? s.action_plan.trim() : '';
-      // Compact: keep at most the first sentence (or 140 chars), useful as
-      // an at-a-glance "where the camera was" summary.
-      const planShort = planRaw
-        ? planRaw.split(/(?<=[.!?])\s+/)[0].slice(0, 140)
-        : null;
-      return {
-        id: s.id as string,
-        title: (s.title as string) ?? `Scène ${i + 1}`,
-        order: i + 1,
-        imageUrl: (s.start_image_url as string | null | undefined) ?? null,
-        videoUrl: (s.video_url as string | null | undefined) ?? null,
-        videoTrimEnd:
-          s.video_end_seconds === null || s.video_end_seconds === undefined
-            ? null
-            : Number(s.video_end_seconds),
-        hasVideo: Boolean(s.video_url),
-        lastSpeaker: lastDialogue.speaker,
-        lastLine: lastDialogue.line,
-        actionPlanShort: planShort,
-      };
-    },
-  );
+  const episodeScenes: EpisodeSceneRef[] = (
+    (episodeScenesRes?.data ?? []) as any[]
+  ).map((s, i) => {
+    const lastDialogue = parseLastDialogueLine(
+      typeof s.dialogue === "string" ? s.dialogue : "",
+    );
+    const planRaw =
+      typeof s.action_plan === "string" ? s.action_plan.trim() : "";
+    // Compact: keep at most the first sentence (or 140 chars), useful as
+    // an at-a-glance "where the camera was" summary.
+    const planShort = planRaw
+      ? planRaw.split(/(?<=[.!?])\s+/)[0].slice(0, 140)
+      : null;
+    return {
+      id: s.id as string,
+      title: (s.title as string) ?? `Scène ${i + 1}`,
+      order: i + 1,
+      imageUrl: (s.start_image_url as string | null | undefined) ?? null,
+      videoUrl: (s.video_url as string | null | undefined) ?? null,
+      videoTrimEnd:
+        s.video_end_seconds === null || s.video_end_seconds === undefined
+          ? null
+          : Number(s.video_end_seconds),
+      hasVideo: Boolean(s.video_url),
+      lastSpeaker: lastDialogue.speaker,
+      lastLine: lastDialogue.line,
+      actionPlanShort: planShort,
+    };
+  });
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
-  const characters: SceneEditViewCharacter[] = ((charsRes.data ?? []) as any[]).map(
-    (c) => ({
-      id: c.id,
-      name: c.name,
-      description: c.description ?? '',
-      imageUrl: c.image_url ?? null,
-      klingElementId: c.kling_element_id ? String(c.kling_element_id) : null,
-    }),
-  );
+  const characters: SceneEditViewCharacter[] = (
+    (charsRes.data ?? []) as any[]
+  ).map((c) => ({
+    id: c.id,
+    name: c.name,
+    description: c.description ?? "",
+    imageUrl: c.image_url ?? null,
+    visualDescriptor: c.visual_descriptor ?? null,
+    klingElementId: c.kling_element_id ? String(c.kling_element_id) : null,
+  }));
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
-  const locations: SceneEditViewLocation[] = ((locsRes.data ?? []) as any[]).map(
-    (l) => ({
-      id: l.id,
-      name: l.name,
-      description: l.description ?? '',
-      imageUrl: l.image_url ?? null,
-      klingElementId: l.kling_element_id ? String(l.kling_element_id) : null,
-    }),
-  );
+  const locations: SceneEditViewLocation[] = (
+    (locsRes.data ?? []) as any[]
+  ).map((l) => ({
+    id: l.id,
+    name: l.name,
+    description: l.description ?? "",
+    imageUrl: l.image_url ?? null,
+    visualDescriptor: l.visual_descriptor ?? null,
+    klingElementId: l.kling_element_id ? String(l.kling_element_id) : null,
+  }));
 
   return {
     projectId: row.series_id,
-    projectStyle: row.series?.style ?? 'natural',
-    episodeTitle: row.episode?.title ?? '',
+    projectStyle: row.series?.style ?? "natural",
+    episodeTitle: row.episode?.title ?? "",
     scene: {
       id: row.id,
-      title: row.title ?? '',
-      action: row.action ?? '',
-      dialogue: row.dialogue ?? '',
-      actionPlan: typeof row.action_plan === 'string' ? row.action_plan : '',
+      title: row.title ?? "",
+      action: row.action ?? "",
+      dialogue: row.dialogue ?? "",
+      actionPlan: typeof row.action_plan === "string" ? row.action_plan : "",
       openingBeatSeconds: Number(row.opening_beat_seconds ?? 0) || 0,
       closingBeatSeconds: Number(row.closing_beat_seconds ?? 0) || 0,
     },
     episodeScenes,
     characters,
     locations,
-    startImage: readFrameState(row, 'start'),
-    endImage: readFrameState(row, 'end'),
+    startImage: readFrameState(row, "start"),
+    endImage: readFrameState(row, "end"),
     video: {
-      status: (row.video_status ?? 'idle') as SceneVideoStatus,
+      status: (row.video_status ?? "idle") as SceneVideoStatus,
       url: row.video_url ?? null,
       provider: row.video_provider ?? null,
       jobId: row.video_job_id ?? null,
       error: row.video_error ?? null,
+      language: row.video_language ?? "en",
       durationSeconds:
-        typeof row.video_duration_seconds === 'number'
+        typeof row.video_duration_seconds === "number"
           ? row.video_duration_seconds
           : null,
       trimStart:
-        row.video_start_seconds === null || row.video_start_seconds === undefined
+        row.video_start_seconds === null ||
+        row.video_start_seconds === undefined
           ? null
           : Number(row.video_start_seconds),
       trimEnd:
@@ -419,6 +433,7 @@ export const updateSceneAction = authActionClient
       actionPlan: z.string().optional(),
       openingBeatSeconds: z.number().min(0).max(3).optional(),
       closingBeatSeconds: z.number().min(0).max(3).optional(),
+      videoLanguage: z.string().optional(),
     }),
   )
   .action(async ({ parsedInput }) => {
@@ -426,20 +441,26 @@ export const updateSceneAction = authActionClient
     const patch: Record<string, string | number> = {};
     if (parsedInput.title !== undefined) patch.title = parsedInput.title;
     if (parsedInput.action !== undefined) patch.action = parsedInput.action;
-    if (parsedInput.dialogue !== undefined) patch.dialogue = parsedInput.dialogue;
-    if (parsedInput.actionPlan !== undefined) patch.action_plan = parsedInput.actionPlan;
+    if (parsedInput.dialogue !== undefined)
+      patch.dialogue = parsedInput.dialogue;
+    if (parsedInput.actionPlan !== undefined)
+      patch.action_plan = parsedInput.actionPlan;
     if (parsedInput.openingBeatSeconds !== undefined)
       patch.opening_beat_seconds = parsedInput.openingBeatSeconds;
     if (parsedInput.closingBeatSeconds !== undefined)
       patch.closing_beat_seconds = parsedInput.closingBeatSeconds;
+    if (parsedInput.videoLanguage !== undefined)
+      patch.video_language = parsedInput.videoLanguage;
     const { error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: column types pending sync
       .update(patch as any)
-      .eq('id', parsedInput.id);
+      .eq("id", parsedInput.id);
     if (error) throw new Error(error.message);
     revalidatePath(`/projects/${parsedInput.projectId}`);
-    revalidatePath(`/projects/${parsedInput.projectId}/scenes/${parsedInput.id}`);
+    revalidatePath(
+      `/projects/${parsedInput.projectId}/scenes/${parsedInput.id}`,
+    );
     return { id: parsedInput.id };
   });
 
@@ -452,10 +473,10 @@ export const updateProjectStyleAction = authActionClient
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
     const { error } = await supabase
-      .from('series')
+      .from("series")
       // biome-ignore lint/suspicious/noExplicitAny: style column pending types
       .update({ style: parsedInput.style } as any)
-      .eq('id', parsedInput.projectId);
+      .eq("id", parsedInput.projectId);
     if (error) throw new Error(error.message);
     revalidatePath(`/projects/${parsedInput.projectId}`);
     return { id: parsedInput.projectId };
@@ -476,7 +497,7 @@ export const enrichSceneAction = authActionClient
   )
   .action(async ({ parsedInput }) => {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
 
     const style = stylePresetById(parsedInput.styleId);
     if (!style) throw new Error(`Style inconnu : ${parsedInput.styleId}`);
@@ -484,54 +505,54 @@ export const enrichSceneAction = authActionClient
     const ai = new GoogleGenAI({ apiKey });
 
     const systemInstruction = [
-      'Tu es script-doctor. Tu reçois l\'action et le dialogue d\'une scène et tu les RÉÉCRIS dans le style imposé.',
-      '',
-      '=== Règle de fidélité ===',
-      'Tu dois préserver STRICTEMENT le contenu narratif fourni :',
-      '  - Mêmes personnages présents.',
-      '  - Mêmes événements (qui fait quoi, dans quel ordre).',
-      '  - Mêmes répliques en termes de SENS — tu peux reformuler le ton, jamais inverser le propos.',
-      '  - Si un détail n\'est pas fourni, ne l\'invente pas.',
-      '',
-      '=== Style à appliquer ===',
+      "Tu es script-doctor. Tu reçois l'action et le dialogue d'une scène et tu les RÉÉCRIS dans le style imposé.",
+      "",
+      "=== Règle de fidélité ===",
+      "Tu dois préserver STRICTEMENT le contenu narratif fourni :",
+      "  - Mêmes personnages présents.",
+      "  - Mêmes événements (qui fait quoi, dans quel ordre).",
+      "  - Mêmes répliques en termes de SENS — tu peux reformuler le ton, jamais inverser le propos.",
+      "  - Si un détail n'est pas fourni, ne l'invente pas.",
+      "",
+      "=== Style à appliquer ===",
       style.prompt,
-      '',
+      "",
       'Retourne un objet JSON avec deux champs : "action" (le bloc d\'action réécrit) et "dialogue" (les répliques réécrites, format "Nom — réplique" une par ligne).',
-    ].join('\n');
+    ].join("\n");
 
     const userMessage = [
-      'Action actuelle :',
-      parsedInput.action || '(vide)',
-      '',
-      'Dialogue actuel :',
-      parsedInput.dialogue || '(vide)',
-    ].join('\n');
+      "Action actuelle :",
+      parsedInput.action || "(vide)",
+      "",
+      "Dialogue actuel :",
+      parsedInput.dialogue || "(vide)",
+    ].join("\n");
 
     try {
       const response = await ai.models.generateContent({
         model: MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        contents: [{ role: "user", parts: [{ text: userMessage }] }],
         config: {
           systemInstruction,
           temperature: 0.3,
-          responseMimeType: 'application/json',
+          responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
             properties: {
               action: { type: Type.STRING },
               dialogue: { type: Type.STRING },
             },
-            required: ['action', 'dialogue'],
+            required: ["action", "dialogue"],
           },
         },
       });
       const text = response.text;
-      if (!text) throw new Error('Réponse vide.');
+      if (!text) throw new Error("Réponse vide.");
       const parsed = JSON.parse(text) as { action: string; dialogue: string };
       return parsed;
     } catch (err) {
       throw new Error(
-        `Enrichissement échoué : ${err instanceof Error ? err.message : 'erreur'}`,
+        `Enrichissement échoué : ${err instanceof Error ? err.message : "erreur"}`,
       );
     }
   });
@@ -554,7 +575,7 @@ export const translatePromptAction = authActionClient
   .schema(z.object({ text: z.string().min(1).max(20_000) }))
   .action(async ({ parsedInput }) => {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
     const ai = new GoogleGenAI({ apiKey });
     const translated = await translateToEnglish(ai, parsedInput.text);
     return { translated };
@@ -582,7 +603,7 @@ export const adaptSceneAction = authActionClient
   )
   .action(async ({ parsedInput }) => {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
 
     const style = stylePresetById(parsedInput.styleId);
     const ai = new GoogleGenAI({ apiKey });
@@ -590,111 +611,109 @@ export const adaptSceneAction = authActionClient
     // Pull the previous scene as context if the caller provided its id.
     // We deliberately load it server-side rather than trusting the client
     // to forward it — saves a round trip and avoids stale data.
-    let previousContext = '';
+    let previousContext = "";
     if (parsedInput.previousSceneId) {
       const supabase = await createSupabaseClient();
       const { data: prevRow } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-        .select(
-          'action, dialogue, action_plan, closing_beat_seconds' as any,
-        )
-        .eq('id', parsedInput.previousSceneId)
+        .select("action, dialogue, action_plan, closing_beat_seconds" as any)
+        .eq("id", parsedInput.previousSceneId)
         .maybeSingle();
       // biome-ignore lint/suspicious/noExplicitAny: untyped row
       const prev = prevRow as any;
       if (prev) {
         const prevClosingBeat = Number(prev.closing_beat_seconds ?? 0) || 0;
         previousContext = [
-          '=== SCÈNE PRÉCÉDENTE (contexte, ne pas la réécrire) ===',
-          'Action :',
-          String(prev.action ?? '(vide)'),
-          '',
-          'Dialogue :',
-          String(prev.dialogue ?? '(vide)'),
-          prev.action_plan ? `\nPlan caméra :\n${prev.action_plan}` : '',
+          "=== SCÈNE PRÉCÉDENTE (contexte, ne pas la réécrire) ===",
+          "Action :",
+          String(prev.action ?? "(vide)"),
+          "",
+          "Dialogue :",
+          String(prev.dialogue ?? "(vide)"),
+          prev.action_plan ? `\nPlan caméra :\n${prev.action_plan}` : "",
           prevClosingBeat > 0
             ? `\nTemps mort de fin de N-1 : ${prevClosingBeat}s (la scène précédente se termine sur un silence tenu — la scène courante peut enchaîner sans beat d'ouverture).`
-            : '',
-          '',
+            : "",
+          "",
         ]
           .filter(Boolean)
-          .join('\n');
+          .join("\n");
       }
     }
 
     const systemInstruction = [
-      'Tu es script-doctor + chef opérateur. Tu reçois l\'ACTION, le DIALOGUE et le PLAN CAMÉRA d\'une scène, plus une INSTRUCTION utilisateur. Tu RÉÉCRIS LES TROIS DE FAÇON COHÉRENTE.',
-      '',
-      '=== Principe directeur ===',
-      'Cohérence totale entre les trois zones. À chaque instant, on doit pouvoir dire sans ambiguïté qui est visible, qui parle, qui réagit, qui est en hors-champ. Les trois (action, dialogue, plan caméra) racontent la même réalité sous trois angles. Si l\'une est silencieuse sur un fait que les deux autres impliquent (qui est cadré, d\'où vient la voix, qui réagit), tu rends ce fait explicite dans la zone qui manque.',
-      '',
-      '=== Hiérarchie des sources (du plus prioritaire au moins) ===',
-      '  1) INSTRUCTION utilisateur (« Cadré au démarrage : @X », « Premier à parler : @Y », notes libres). C\'est la VÉRITÉ TERRAIN : elle reflète ce qui s\'est vraiment passé visuellement (la vidéo Kling peut avoir dérivé du script précédent, donc l\'utilisateur corrige ici).',
-      '  2) Scène précédente (contexte de continuité narrative). Sert de référence MAIS peut être contredite par l\'instruction si la vidéo a dérivé.',
-      '  3) Scène courante (ce que tu réécris). Tu peux y refondre librement.',
-      '',
-      '=== Règles ===',
-      '  • Quand l\'utilisateur désigne explicitement un cadré ou un premier locuteur, c\'est NON NÉGOCIABLE — la scène courante DÉMARRE sur ce sujet, point. Toute règle de continuité avec N-1 qui contredirait ce choix est ÉCRASÉE par l\'instruction utilisateur.',
-      '  • Si l\'instruction utilisateur fait que la scène courante DÉMARRE différemment du flux dialogique attendu après N-1, tu RÉÉCRIS le dialogue pour que ça fonctionne — même complètement. Tu n\'inverses PAS bêtement les répliques existantes : tu écris des LIGNES NEUVES qui tiennent debout dans l\'ordre demandé. La cohérence locale (intra-scène) prime sur la continuité parfaite avec N-1.',
-      '  • Sans instruction explicite contraire : la scène courante démarre en raccord avec la fin de N-1 (sujet cadré, alternance dialogique). Mais dès que l\'utilisateur précise autre chose, tu suis.',
-      '  • COUVERTURE du dialogue par le plan caméra : le plan doit couvrir TOUS les tours de parole. Quand le locuteur change, décris le cut/contre-champ correspondant (ou justifie un hors-champ explicite). Pas de réplique orpheline sans cadrage assigné.',
-      '  • Tu PRÉSERVES les personnages présents (n\'introduis aucun personnage absent).',
-      '  • Tu peux raccourcir, étendre, reformuler, RÉÉCRIRE des répliques. Quand la continuité exige un autre ordre, RÉÉCRIS le contenu pour qu\'il ait du sens à sa nouvelle position. Le dialogue doit se lire de façon cohérente du début à la fin, comme un échange réel.',
-      '  • Pas de psychologie superflue dans le plan caméra.',
-      '',
-      '=== Temps morts (beats de silence) ===',
-      'Tu décides aussi du rythme entre les scènes via DEUX champs :',
-      '  • openingBeatSeconds : silence tenu AVANT la première réplique (0 à 2.0s, par pas de 0.1).',
-      '    - 0     = la scène démarre direct sur le dialogue (raccord serré).',
-      '    - 0.5–1.0s = beat court : le perso entend ce qui vient d\'être dit en N-1, encaisse, puis répond.',
-      '    - 1.5–2.0s = beat long : moment lourd / révélation / silence dramatique avant de parler.',
-      '  • closingBeatSeconds : silence tenu APRÈS la dernière réplique (0 à 2.0s, par pas de 0.1).',
-      '    - 0     = coupe sèche pile sur la dernière syllabe (à éviter — ça enchaîne brutalement la scène suivante).',
-      '    - 0.5–1.0s = laisse respirer la fin de scène, le regard, la réaction silencieuse.',
-      '    - 1.5–2.0s = blackout dramaturgique / cliffhanger / fin d\'acte.',
-      'RÈGLE : si tu n\'es pas sûr, mets 0.5 en closing par DÉFAUT (pour éviter les enchaînements brutaux). N\'utilise 1.5–2.0 que si la scène le justifie narrativement.',
-      'Si la scène précédente a déjà un closing beat important, NE redouble PAS avec un opening beat : 0 ou 0.3 suffit.',
-      '',
-      '=== Format de chaque champ ===',
-      '  • action : prose narrative en français (ce qu\'on voit à l\'écran).',
+      "Tu es script-doctor + chef opérateur. Tu reçois l'ACTION, le DIALOGUE et le PLAN CAMÉRA d'une scène, plus une INSTRUCTION utilisateur. Tu RÉÉCRIS LES TROIS DE FAÇON COHÉRENTE.",
+      "",
+      "=== Principe directeur ===",
+      "Cohérence totale entre les trois zones. À chaque instant, on doit pouvoir dire sans ambiguïté qui est visible, qui parle, qui réagit, qui est en hors-champ. Les trois (action, dialogue, plan caméra) racontent la même réalité sous trois angles. Si l'une est silencieuse sur un fait que les deux autres impliquent (qui est cadré, d'où vient la voix, qui réagit), tu rends ce fait explicite dans la zone qui manque.",
+      "",
+      "=== Hiérarchie des sources (du plus prioritaire au moins) ===",
+      "  1) INSTRUCTION utilisateur (« Cadré au démarrage : @X », « Premier à parler : @Y », notes libres). C'est la VÉRITÉ TERRAIN : elle reflète ce qui s'est vraiment passé visuellement (la vidéo Kling peut avoir dérivé du script précédent, donc l'utilisateur corrige ici).",
+      "  2) Scène précédente (contexte de continuité narrative). Sert de référence MAIS peut être contredite par l'instruction si la vidéo a dérivé.",
+      "  3) Scène courante (ce que tu réécris). Tu peux y refondre librement.",
+      "",
+      "=== Règles ===",
+      "  • Quand l'utilisateur désigne explicitement un cadré ou un premier locuteur, c'est NON NÉGOCIABLE — la scène courante DÉMARRE sur ce sujet, point. Toute règle de continuité avec N-1 qui contredirait ce choix est ÉCRASÉE par l'instruction utilisateur.",
+      "  • Si l'instruction utilisateur fait que la scène courante DÉMARRE différemment du flux dialogique attendu après N-1, tu RÉÉCRIS le dialogue pour que ça fonctionne — même complètement. Tu n'inverses PAS bêtement les répliques existantes : tu écris des LIGNES NEUVES qui tiennent debout dans l'ordre demandé. La cohérence locale (intra-scène) prime sur la continuité parfaite avec N-1.",
+      "  • Sans instruction explicite contraire : la scène courante démarre en raccord avec la fin de N-1 (sujet cadré, alternance dialogique). Mais dès que l'utilisateur précise autre chose, tu suis.",
+      "  • COUVERTURE du dialogue par le plan caméra : le plan doit couvrir TOUS les tours de parole. Quand le locuteur change, décris le cut/contre-champ correspondant (ou justifie un hors-champ explicite). Pas de réplique orpheline sans cadrage assigné.",
+      "  • Tu PRÉSERVES les personnages présents (n'introduis aucun personnage absent).",
+      "  • Tu peux raccourcir, étendre, reformuler, RÉÉCRIRE des répliques. Quand la continuité exige un autre ordre, RÉÉCRIS le contenu pour qu'il ait du sens à sa nouvelle position. Le dialogue doit se lire de façon cohérente du début à la fin, comme un échange réel.",
+      "  • Pas de psychologie superflue dans le plan caméra.",
+      "",
+      "=== Temps morts (beats de silence) ===",
+      "Tu décides aussi du rythme entre les scènes via DEUX champs :",
+      "  • openingBeatSeconds : silence tenu AVANT la première réplique (0 à 2.0s, par pas de 0.1).",
+      "    - 0     = la scène démarre direct sur le dialogue (raccord serré).",
+      "    - 0.5–1.0s = beat court : le perso entend ce qui vient d'être dit en N-1, encaisse, puis répond.",
+      "    - 1.5–2.0s = beat long : moment lourd / révélation / silence dramatique avant de parler.",
+      "  • closingBeatSeconds : silence tenu APRÈS la dernière réplique (0 à 2.0s, par pas de 0.1).",
+      "    - 0     = coupe sèche pile sur la dernière syllabe (à éviter — ça enchaîne brutalement la scène suivante).",
+      "    - 0.5–1.0s = laisse respirer la fin de scène, le regard, la réaction silencieuse.",
+      "    - 1.5–2.0s = blackout dramaturgique / cliffhanger / fin d'acte.",
+      "RÈGLE : si tu n'es pas sûr, mets 0.5 en closing par DÉFAUT (pour éviter les enchaînements brutaux). N'utilise 1.5–2.0 que si la scène le justifie narrativement.",
+      "Si la scène précédente a déjà un closing beat important, NE redouble PAS avec un opening beat : 0 ou 0.3 suffit.",
+      "",
+      "=== Format de chaque champ ===",
+      "  • action : prose narrative en français (ce qu'on voit à l'écran).",
       '  • dialogue : "Nom — réplique" par ligne. Pas de didascalies.',
-      '  • actionPlan : 1 à 2 phrases courtes décrivant le découpage caméra. Préfixe TOUJOURS les noms de personnages avec @ (ex. : @Marie, @Paul). Une touche d\'émotion par cadrage max. Pas de balises [GP], pas de markdown.',
-      '  • openingBeatSeconds / closingBeatSeconds : nombres entre 0 et 2.0 (1 décimale).',
-      '',
-      style && style.id !== 'natural'
+      "  • actionPlan : 1 à 2 phrases courtes décrivant le découpage caméra. Préfixe TOUJOURS les noms de personnages avec @ (ex. : @Marie, @Paul). Une touche d'émotion par cadrage max. Pas de balises [GP], pas de markdown.",
+      "  • openingBeatSeconds / closingBeatSeconds : nombres entre 0 et 2.0 (1 décimale).",
+      "",
+      style && style.id !== "natural"
         ? `Style à respecter dans le ton et le rythme :\n${style.prompt}`
-        : 'Ton naturel, conversationnel.',
-      '',
+        : "Ton naturel, conversationnel.",
+      "",
       'Retourne un objet JSON avec cinq champs : "action", "dialogue", "actionPlan", "openingBeatSeconds", "closingBeatSeconds".',
-    ].join('\n');
+    ].join("\n");
 
     const userMessage = [
-      '=== INSTRUCTION ===',
+      "=== INSTRUCTION ===",
       parsedInput.prompt,
-      '',
+      "",
       previousContext,
-      '=== SCÈNE COURANTE (à réécrire) ===',
-      'Action :',
-      parsedInput.action || '(vide)',
-      '',
-      'Dialogue :',
-      parsedInput.dialogue || '(vide)',
-      '',
-      'Plan caméra :',
-      parsedInput.actionPlan?.trim() || '(vide)',
-      '',
-      `Cast disponible : ${parsedInput.cast.join(', ') || '(aucun)'}`,
+      "=== SCÈNE COURANTE (à réécrire) ===",
+      "Action :",
+      parsedInput.action || "(vide)",
+      "",
+      "Dialogue :",
+      parsedInput.dialogue || "(vide)",
+      "",
+      "Plan caméra :",
+      parsedInput.actionPlan?.trim() || "(vide)",
+      "",
+      `Cast disponible : ${parsedInput.cast.join(", ") || "(aucun)"}`,
     ]
       .filter(Boolean)
-      .join('\n');
+      .join("\n");
 
-    console.log('\n=== [adaptSceneAction] REQUEST ===');
-    console.log('— sceneId:', parsedInput.sceneId);
-    console.log('— previousSceneId:', parsedInput.previousSceneId ?? '(none)');
-    console.log('— cast:', parsedInput.cast);
-    console.log('— SYSTEM INSTRUCTION:\n' + systemInstruction);
-    console.log('— USER MESSAGE:\n' + userMessage);
+    console.log("\n=== [adaptSceneAction] REQUEST ===");
+    console.log("— sceneId:", parsedInput.sceneId);
+    console.log("— previousSceneId:", parsedInput.previousSceneId ?? "(none)");
+    console.log("— cast:", parsedInput.cast);
+    console.log("— SYSTEM INSTRUCTION:\n" + systemInstruction);
+    console.log("— USER MESSAGE:\n" + userMessage);
 
     try {
       const response = await ai.models.generateContent({
@@ -702,11 +721,11 @@ export const adaptSceneAction = authActionClient
         // instruction, continuity rules, and dialogue logic — Flash short-
         // circuits to a lazy reorder.
         model: MODEL_REASONING,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        contents: [{ role: "user", parts: [{ text: userMessage }] }],
         config: {
           systemInstruction,
           temperature: 0.3,
-          responseMimeType: 'application/json',
+          responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -717,17 +736,17 @@ export const adaptSceneAction = authActionClient
               closingBeatSeconds: { type: Type.NUMBER },
             },
             required: [
-              'action',
-              'dialogue',
-              'actionPlan',
-              'openingBeatSeconds',
-              'closingBeatSeconds',
+              "action",
+              "dialogue",
+              "actionPlan",
+              "openingBeatSeconds",
+              "closingBeatSeconds",
             ],
           },
         },
       });
       const text = response.text;
-      if (!text) throw new Error('Réponse vide.');
+      if (!text) throw new Error("Réponse vide.");
       const parsed = JSON.parse(text) as {
         action: string;
         dialogue: string;
@@ -739,22 +758,21 @@ export const adaptSceneAction = authActionClient
       parsed.actionPlan = ensureAtMentions(parsed.actionPlan, parsedInput.cast);
       parsed.openingBeatSeconds = clampBeat(parsed.openingBeatSeconds);
       parsed.closingBeatSeconds = clampBeat(parsed.closingBeatSeconds);
-      console.log('\n=== [adaptSceneAction] RESPONSE ===');
-      console.log('— action:\n' + parsed.action);
-      console.log('— dialogue:\n' + parsed.dialogue);
-      console.log('— actionPlan:\n' + parsed.actionPlan);
+      console.log("\n=== [adaptSceneAction] RESPONSE ===");
+      console.log("— action:\n" + parsed.action);
+      console.log("— dialogue:\n" + parsed.dialogue);
+      console.log("— actionPlan:\n" + parsed.actionPlan);
       console.log(
         `— beats: opening=${parsed.openingBeatSeconds}s closing=${parsed.closingBeatSeconds}s`,
       );
-      console.log('=== [adaptSceneAction] END ===\n');
+      console.log("=== [adaptSceneAction] END ===\n");
       return parsed;
     } catch (err) {
       throw new Error(
-        `Adaptation échouée : ${err instanceof Error ? err.message : 'erreur'}`,
+        `Adaptation échouée : ${err instanceof Error ? err.message : "erreur"}`,
       );
     }
   });
-
 
 // ---------------------------------------------------------------------------
 // Generate action plan — drafts the camera plan ("plan d'action") from the
@@ -771,7 +789,7 @@ export const adaptSceneAction = authActionClient
  *  are ambiguous. */
 const planCatalogEntrySchema = z.object({
   name: z.string().min(1),
-  kind: z.enum(['character', 'location']),
+  kind: z.enum(["character", "location"]),
   description: z.string().optional(),
   imageUrl: z.string().optional(),
 });
@@ -783,7 +801,7 @@ export interface PlanResolvedReference {
   /** The mention as it appears in the plan, including the @ prefix. */
   mention: string;
   name: string;
-  kind: 'character' | 'location';
+  kind: "character" | "location";
   imageUrl: string | null;
 }
 
@@ -815,7 +833,7 @@ export const generateActionPlanAction = authActionClient
   )
   .action(async ({ parsedInput }) => {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
 
     const style = parsedInput.styleId
       ? stylePresetById(parsedInput.styleId)
@@ -824,32 +842,32 @@ export const generateActionPlanAction = authActionClient
 
     // Pull the previous scene if requested. Server-side load avoids
     // trusting the client to forward a possibly-stale snapshot.
-    let previousContext = '';
+    let previousContext = "";
     if (parsedInput.previousSceneId) {
       const supabase = await createSupabaseClient();
       const { data: prevRow } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-        .select('action, dialogue, action_plan' as any)
-        .eq('id', parsedInput.previousSceneId)
+        .select("action, dialogue, action_plan" as any)
+        .eq("id", parsedInput.previousSceneId)
         .maybeSingle();
       // biome-ignore lint/suspicious/noExplicitAny: untyped row
       const prev = prevRow as any;
       if (prev) {
         previousContext = [
-          '=== SCÈNE PRÉCÉDENTE (contexte, ne pas la réécrire) ===',
-          'Action :',
-          String(prev.action ?? '(vide)'),
-          '',
-          'Dialogue :',
-          String(prev.dialogue ?? '(vide)'),
+          "=== SCÈNE PRÉCÉDENTE (contexte, ne pas la réécrire) ===",
+          "Action :",
+          String(prev.action ?? "(vide)"),
+          "",
+          "Dialogue :",
+          String(prev.dialogue ?? "(vide)"),
           prev.action_plan
             ? `\nPlan caméra précédent :\n${prev.action_plan}`
-            : '',
-          '',
+            : "",
+          "",
         ]
           .filter(Boolean)
-          .join('\n');
+          .join("\n");
       }
     }
 
@@ -858,10 +876,10 @@ export const generateActionPlanAction = authActionClient
     // the photos multimodally below so it has visual context.
     const catalog = parsedInput.catalog ?? [];
     const charNames = catalog
-      .filter((e) => e.kind === 'character')
+      .filter((e) => e.kind === "character")
       .map((e) => e.name);
     const locNames = catalog
-      .filter((e) => e.kind === 'location')
+      .filter((e) => e.kind === "location")
       .map((e) => e.name);
     // Backwards-compat : when no `catalog` was provided, fall back to the
     // legacy `cast` (characters only, no photos).
@@ -870,80 +888,94 @@ export const generateActionPlanAction = authActionClient
 
     const systemInstruction = [
       "Tu es chef opérateur. Tu écris UN PLAN D'ACTION CAMÉRA — un découpage très court (1 à 2 phrases max, idéalement une seule) qui décrit la séquence des cadrages entre l'image de départ et l'image d'arrivée.",
-      '',
-      '=== Format ===',
-      '  • UNE phrase, deux maximum si la scène le justifie. Style direct, ramassé.',
+      "",
+      "=== Format ===",
+      "  • UNE phrase, deux maximum si la scène le justifie. Style direct, ramassé.",
       "  • CADRAGES et MOUVEMENTS d'abord. Une touche d'émotion autorisée par cadrage (un adjectif, un regard, une attitude — PAS plus). Pas de phrases longues sur la psychologie.",
-      '  • Bon : « Gros plan sur @Marie, agacée. Contre-champ sur @Paul qui détourne le regard. Retour sur @Marie. »',
-      '  • Bon : « Travelling avant sur le portefeuille, puis remontée vers @Marie, le regard inquiet. »',
+      "  • Bon : « Gros plan sur @Marie, agacée. Contre-champ sur @Paul qui détourne le regard. Retour sur @Marie. »",
+      "  • Bon : « Travelling avant sur le portefeuille, puis remontée vers @Marie, le regard inquiet. »",
       "  • Mauvais : « La caméra s'attarde sur @Marie, son agacement palpable, tandis que… » (trop long, descriptions psychologiques qui s'enchaînent).",
       "  • OBLIGATOIRE : préfixe TOUJOURS chaque nom avec @ (ex. : @Marie, @Paul, @Restaurant). Jamais de nom nu. Le @ permet à l'éditeur de lier chaque mention à la photo de référence — sans @, la cohérence visuelle est cassée.",
-      '  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose ramassée.',
-      '',
-      '=== CASTING STRICT ===',
+      "  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose ramassée.",
+      "",
+      "=== CASTING STRICT ===",
       "Le projet a un casting fermé. Tu utilises EXCLUSIVEMENT les entrées listées ci-dessous, à l'orthographe exacte (avec accents). Tu ne crées PAS de nouveau personnage, PAS de nouveau lieu. Si l'action mentionne un rôle générique (ex. « le serveur », « le portier »), garde-le générique sans @ — il sera traité comme un figurant, pas comme une référence.",
       allowedCharacterNames.length > 0
-        ? `  • Personnages disponibles (à préfixer @) : ${allowedCharacterNames.map((n) => `@${n}`).join(', ')}`
+        ? `  • Personnages disponibles (à préfixer @) : ${allowedCharacterNames.map((n) => `@${n}`).join(", ")}`
         : "  • Aucun personnage au catalogue — n'utilise PAS de @ pour des personnes.",
       locNames.length > 0
-        ? `  • Lieux disponibles (à préfixer @) : ${locNames.map((n) => `@${n}`).join(', ')}`
+        ? `  • Lieux disponibles (à préfixer @) : ${locNames.map((n) => `@${n}`).join(", ")}`
         : "  • Aucun lieu au catalogue — décris le lieu en prose sans @.",
       catalog.some((e) => e.imageUrl)
         ? "  • Des photos de référence sont fournies en pièces jointes — utilise-les pour comprendre à quoi ressemble chaque personnage / lieu et écrire un plan cohérent avec leur apparence."
-        : '',
-      '',
-      '=== Règles ===',
+        : "",
+      "",
+      "=== Règles ===",
       "  • Reste fidèle aux personnages présents et à l'action décrite. N'invente pas d'événement.",
       "  • Si l'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement.",
-      '  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t\'en pour assurer la continuité visuelle (ouvrir sur le bon sujet). Tu NE LA RÉÉCRIS PAS.',
-      '  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner, pas un texte à jeter.',
-      '',
-      style && style.id !== 'natural'
+      "  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t'en pour assurer la continuité visuelle (ouvrir sur le bon sujet). Tu NE LA RÉÉCRIS PAS.",
+      "  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner, pas un texte à jeter.",
+      "",
+      style && style.id !== "natural"
         ? `Style à respecter dans le ton :\n${style.prompt}`
-        : 'Ton naturel, cinématographique.',
-      '',
+        : "Ton naturel, cinématographique.",
+      "",
       'Retourne un objet JSON avec un unique champ "actionPlan" (string).',
     ]
       .filter(Boolean)
-      .join('\n');
+      .join("\n");
 
     const userMessage = [
       parsedInput.userPrompt?.trim()
         ? `=== INSTRUCTION UTILISATEUR (prioritaire) ===\n${parsedInput.userPrompt.trim()}\n`
-        : '',
+        : "",
       previousContext,
-      '=== SCÈNE COURANTE ===',
-      'Action :',
-      parsedInput.action || '(vide)',
-      '',
-      'Dialogue :',
-      parsedInput.dialogue || '(vide)',
-      '',
-      `Cast disponible : ${parsedInput.cast.join(', ') || '(aucun)'}`,
+      "=== SCÈNE COURANTE ===",
+      "Action :",
+      parsedInput.action || "(vide)",
+      "",
+      "Dialogue :",
+      parsedInput.dialogue || "(vide)",
+      "",
+      `Cast disponible : ${parsedInput.cast.join(", ") || "(aucun)"}`,
       parsedInput.currentPlan?.trim()
         ? `\n=== PLAN ACTUEL (à raffiner) ===\n${parsedInput.currentPlan.trim()}`
-        : '',
+        : "",
     ]
       .filter(Boolean)
-      .join('\n');
+      .join("\n");
 
     // Build multimodal parts so the LLM sees the catalog photos alongside
-    // the legend. Each entry that has a usable image becomes an inline
-    // image part, preceded by a "Image N :" caption so Gemini correlates
-    // the photo with its name.
+    // the legend. We filter the catalog to only include items that are
+    // actually mentioned in the text — sending 100 photos for a 2-person
+    // scene is overkill and causes "Unterminated string" JSON errors
+    // when the model gets overwhelmed.
+    const combinedText = [
+      parsedInput.action,
+      parsedInput.dialogue,
+      parsedInput.currentPlan,
+      parsedInput.userPrompt,
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    const filteredCatalog = catalog.filter((e) =>
+      combinedText.includes(e.name.toLowerCase()),
+    );
+
     const userParts: Array<
-      | { text: string }
-      | { inlineData: { mimeType: string; data: string } }
+      { text: string } | { inlineData: { mimeType: string; data: string } }
     > = [{ text: userMessage }];
-    if (catalog.length > 0) {
-      userParts.push({ text: '\n=== Photos de référence du catalogue ===' });
-      for (let i = 0; i < catalog.length; i++) {
-        const entry = catalog[i];
-        const inline = await urlToInlineData(entry.imageUrl ?? '');
+
+    if (filteredCatalog.length > 0) {
+      userParts.push({ text: "\n=== Photos de référence du catalogue ===" });
+      for (let i = 0; i < filteredCatalog.length; i++) {
+        const entry = filteredCatalog[i];
+        const inline = await urlToInlineData(entry.imageUrl ?? "");
         userParts.push({
-          text: `\nImage ${i + 1} (${entry.kind === 'character' ? 'personnage' : 'lieu'}) — @${entry.name}${
-            entry.description?.trim() ? ` — ${entry.description.trim()}` : ''
-          }${inline ? '' : ' (pas de photo disponible)'}`,
+          text: `\nImage ${i + 1} (${entry.kind === "character" ? "personnage" : "lieu"}) — @${entry.name}${
+            entry.description?.trim() ? ` — ${entry.description.trim()}` : ""
+          }${inline ? "" : " (pas de photo disponible)"}`,
         });
         if (inline) userParts.push({ inlineData: inline });
       }
@@ -952,26 +984,25 @@ export const generateActionPlanAction = authActionClient
     try {
       const response = await ai.models.generateContent({
         model: MODEL,
-        contents: [{ role: 'user', parts: userParts }],
+        contents: [{ role: "user", parts: userParts }],
         config: {
           systemInstruction,
           temperature: 0.4,
-          responseMimeType: 'application/json',
+          responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
             properties: { actionPlan: { type: Type.STRING } },
-            required: ['actionPlan'],
+            required: ["actionPlan"],
           },
         },
       });
       const text = response.text;
-      if (!text) throw new Error('Réponse vide.');
+      if (!text) throw new Error("Réponse vide.");
       const parsed = JSON.parse(text) as { actionPlan: string };
       // Post-process step 1 : force @-prefix on every catalog name that
       // appears in the plan (Gemini sometimes drops it).
-      const allNames = catalog.length > 0
-        ? catalog.map((e) => e.name)
-        : parsedInput.cast;
+      const allNames =
+        catalog.length > 0 ? catalog.map((e) => e.name) : parsedInput.cast;
       parsed.actionPlan = ensureAtMentions(parsed.actionPlan, allNames);
 
       // Post-process step 2 : INTERPOLATION — for each @-mention in the
@@ -1001,14 +1032,15 @@ export const generateActionPlanAction = authActionClient
       }
       if (unknown.length > 0) {
         console.warn(
-          `[generateActionPlan] unresolved @-mentions (not in catalog): ${unknown.join(', ')}. ` +
-            `Allowed names were: ${catalog.map((c) => c.name).join(', ') || '(none)'}`,
+          `[generateActionPlan] unresolved @-mentions (not in catalog): ${unknown.join(", ")}. ` +
+            `Allowed names were: ${catalog.map((c) => c.name).join(", ") || "(none)"}`,
         );
       }
       console.log(
         `[generateActionPlan] resolved ${resolved.length} reference(s):`,
-        resolved.map((r) => `${r.mention}→${r.kind}:${r.imageUrl ? '✓' : '✗ photo'}`).join(', ') ||
-          '∅',
+        resolved
+          .map((r) => `${r.mention}→${r.kind}:${r.imageUrl ? "✓" : "✗ photo"}`)
+          .join(", ") || "∅",
       );
 
       return {
@@ -1018,7 +1050,7 @@ export const generateActionPlanAction = authActionClient
       };
     } catch (err) {
       throw new Error(
-        `Génération du plan échouée : ${err instanceof Error ? err.message : 'erreur'}`,
+        `Génération du plan échouée : ${err instanceof Error ? err.message : "erreur"}`,
       );
     }
   });
@@ -1036,14 +1068,14 @@ function ensureAtMentions(text: string, cast: string[]): string {
     .sort((a, b) => b.length - a.length);
   let out = text;
   for (const name of sorted) {
-    const safe = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const safe = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // (?<![@\p{L}\p{N}_]) → not preceded by @ OR a letter/digit/underscore
     // (?![\p{L}\p{N}_])   → not followed by a letter/digit/underscore
     // The `u` flag enables Unicode property escapes so accented French
     // names (Éliott, Hervé, Aïcha, Renée…) match correctly.
     const re = new RegExp(
       `(?<![@\\p{L}\\p{N}_])${safe}(?![\\p{L}\\p{N}_])`,
-      'giu',
+      "giu",
     );
     out = out.replace(re, `@${name}`);
   }
@@ -1061,7 +1093,7 @@ function extractAtMentions(text: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const m of text.matchAll(re)) {
-    const raw = m[1].trim().replace(/\s+$/, '');
+    const raw = m[1].trim().replace(/\s+$/, "");
     if (!raw) continue;
     const key = raw.toLowerCase();
     if (seen.has(key)) continue;
@@ -1080,7 +1112,7 @@ async function urlToInlineData(
   imageUrl: string,
 ): Promise<{ mimeType: string; data: string } | null> {
   if (!imageUrl) return null;
-  if (imageUrl.startsWith('data:')) {
+  if (imageUrl.startsWith("data:")) {
     const match = imageUrl.match(/^data:([^;]+);base64,(.+)$/);
     if (!match) return null;
     return { mimeType: match[1], data: match[2] };
@@ -1090,8 +1122,8 @@ async function urlToInlineData(
     const res = await fetch(imageUrl);
     if (!res.ok) return null;
     const buf = Buffer.from(await res.arrayBuffer());
-    const mimeType = res.headers.get('content-type') ?? 'image/png';
-    return { mimeType, data: buf.toString('base64') };
+    const mimeType = res.headers.get("content-type") ?? "image/png";
+    return { mimeType, data: buf.toString("base64") };
   } catch {
     return null;
   }
@@ -1106,7 +1138,7 @@ export const moveSceneAction = authActionClient
   .schema(
     z.object({
       sceneId: z.string().uuid(),
-      direction: z.enum(['up', 'down']),
+      direction: z.enum(["up", "down"]),
     }),
   )
   .action(async ({ parsedInput }) => {
@@ -1114,13 +1146,13 @@ export const moveSceneAction = authActionClient
 
     // Load the source scene + its order_index in the episode.
     const { data: srcRow, error: srcErr } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-      .select('id, episode_id, order_index, series_id' as any)
-      .eq('id', parsedInput.sceneId)
+      .select("id, episode_id, order_index, series_id" as any)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (srcErr) throw new Error(srcErr.message);
-    if (!srcRow) throw new Error('Scène introuvable.');
+    if (!srcRow) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const src = srcRow as any;
     const srcOrder = (src.order_index as number) ?? 0;
@@ -1128,18 +1160,18 @@ export const moveSceneAction = authActionClient
     // Find the sibling we'll swap with — strictly the next neighbour in
     // the requested direction so a single click moves by 1 step.
     const { data: siblingRow } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-      .select('id, order_index' as any)
+      .select("id, order_index" as any)
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
-      .eq('episode_id' as any, src.episode_id)
-      [parsedInput.direction === 'up' ? 'lt' : 'gt'](
-        'order_index' as any,
+      .eq("episode_id" as any, src.episode_id)
+      [parsedInput.direction === "up" ? "lt" : "gt"](
+        "order_index" as any,
         srcOrder,
       )
       // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
-      .order('order_index' as any, {
-        ascending: parsedInput.direction === 'down',
+      .order("order_index" as any, {
+        ascending: parsedInput.direction === "down",
       })
       .limit(1)
       .maybeSingle();
@@ -1153,20 +1185,20 @@ export const moveSceneAction = authActionClient
 
     // Swap. Two-step to avoid colliding on a future unique index.
     await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols
       .update({ order_index: -1 } as any)
-      .eq('id', parsedInput.sceneId);
+      .eq("id", parsedInput.sceneId);
     await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols
       .update({ order_index: srcOrder } as any)
-      .eq('id', sibling.id);
+      .eq("id", sibling.id);
     await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols
       .update({ order_index: siblingOrder } as any)
-      .eq('id', parsedInput.sceneId);
+      .eq("id", parsedInput.sceneId);
 
     revalidatePath(`/projects/${src.series_id}/scenes/${parsedInput.sceneId}`);
     revalidatePath(`/projects/${src.series_id}`);
@@ -1212,8 +1244,8 @@ export const setSceneVideoTrimAction = authActionClient
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
     if (
-      typeof parsedInput.startSeconds === 'number' &&
-      typeof parsedInput.endSeconds === 'number' &&
+      typeof parsedInput.startSeconds === "number" &&
+      typeof parsedInput.endSeconds === "number" &&
       parsedInput.endSeconds <= parsedInput.startSeconds
     ) {
       throw new Error("Le point de fin doit être après le point de départ.");
@@ -1229,10 +1261,10 @@ export const setSceneVideoTrimAction = authActionClient
       return { ok: true };
     }
     const { error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending gen-types
       .update(patch as any)
-      .eq('id', parsedInput.sceneId);
+      .eq("id", parsedInput.sceneId);
     if (error) throw new Error(`update trim: ${error.message}`);
     return { ok: true };
   });
@@ -1256,13 +1288,13 @@ export const deleteSceneAction = authActionClient
     const supabase = await createSupabaseClient();
 
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending gen-types
-      .select('id, series_id, episode_id, order_index' as any)
-      .eq('id', parsedInput.sceneId)
+      .select("id, series_id, episode_id, order_index" as any)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) throw new Error('Scène introuvable.');
+    if (!row) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
 
@@ -1271,13 +1303,13 @@ export const deleteSceneAction = authActionClient
     let redirectTo: string | null = null;
     if (scene.episode_id) {
       const { data: siblings } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-        .select('id, order_index' as any)
+        .select("id, order_index" as any)
         // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
-        .eq('episode_id' as any, scene.episode_id)
-        .neq('id', parsedInput.sceneId)
-        .order('order_index' as any, { ascending: true });
+        .eq("episode_id" as any, scene.episode_id)
+        .neq("id", parsedInput.sceneId)
+        .order("order_index" as any, { ascending: true });
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
       const list = (siblings ?? []) as any[];
       const myOrder = (scene.order_index as number) ?? 0;
@@ -1285,15 +1317,18 @@ export const deleteSceneAction = authActionClient
       const prev = [...list]
         .reverse()
         .find((s) => (s.order_index as number) < myOrder);
-      redirectTo = (next?.id as string | undefined) ?? (prev?.id as string | undefined) ?? null;
+      redirectTo =
+        (next?.id as string | undefined) ??
+        (prev?.id as string | undefined) ??
+        null;
     }
 
     // 2. Delete the row.
     {
       const { error: delErr } = await supabase
-        .from('scenes')
+        .from("scenes")
         .delete()
-        .eq('id', parsedInput.sceneId);
+        .eq("id", parsedInput.sceneId);
       if (delErr) throw new Error(`delete scene: ${delErr.message}`);
     }
 
@@ -1303,20 +1338,20 @@ export const deleteSceneAction = authActionClient
     if (scene.episode_id) {
       const sourceOrder = (scene.order_index as number) ?? 0;
       const { data: downstream } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-        .select('id, order_index' as any)
+        .select("id, order_index" as any)
         // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
-        .eq('episode_id' as any, scene.episode_id)
-        .gt('order_index' as any, sourceOrder)
-        .order('order_index' as any, { ascending: true });
+        .eq("episode_id" as any, scene.episode_id)
+        .gt("order_index" as any, sourceOrder)
+        .order("order_index" as any, { ascending: true });
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
       for (const s of (downstream ?? []) as any[]) {
         await supabase
-          .from('scenes')
+          .from("scenes")
           // biome-ignore lint/suspicious/noExplicitAny: cols
           .update({ order_index: (s.order_index as number) - 1 } as any)
-          .eq('id', s.id);
+          .eq("id", s.id);
       }
     }
 
@@ -1335,19 +1370,17 @@ export const insertSceneAfterAction = authActionClient
     const supabase = await createSupabaseClient();
 
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending gen-types
-      .select(
-        'id, series_id, episode_id, location_id, order_index' as any,
-      )
-      .eq('id', parsedInput.afterSceneId)
+      .select("id, series_id, episode_id, location_id, order_index" as any)
+      .eq("id", parsedInput.afterSceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) throw new Error('Scène introuvable.');
+    if (!row) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
     if (!scene.episode_id) {
-      throw new Error('Cette scène n\'a pas d\'épisode parent.');
+      throw new Error("Cette scène n'a pas d'épisode parent.");
     }
 
     const sourceOrder = (scene.order_index as number) ?? 0;
@@ -1356,30 +1389,30 @@ export const insertSceneAfterAction = authActionClient
     //    sourceOrder + 1. Walk from the highest order down so we never
     //    write a duplicate even if a unique index gets added later.
     const { data: downstream } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-      .select('id, order_index' as any)
+      .select("id, order_index" as any)
       // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
-      .eq('episode_id' as any, scene.episode_id)
-      .gt('order_index' as any, sourceOrder)
-      .order('order_index' as any, { ascending: false });
+      .eq("episode_id" as any, scene.episode_id)
+      .gt("order_index" as any, sourceOrder)
+      .order("order_index" as any, { ascending: false });
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     for (const s of (downstream ?? []) as any[]) {
       await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols
         .update({ order_index: s.order_index + 1 } as any)
-        .eq('id', s.id);
+        .eq("id", s.id);
     }
 
     // 2. Insert the empty scene at sourceOrder + 1.
     const { data: inserted, error: insertErr } = await supabase
-      .from('scenes')
+      .from("scenes")
       .insert({
-        title: 'Nouvelle scène',
-        action: '',
-        dialogue: '',
-        script: '',
+        title: "Nouvelle scène",
+        action: "",
+        dialogue: "",
+        script: "",
         series_id: scene.series_id,
         owner_id: ctx.userId,
         location_id: scene.location_id,
@@ -1387,7 +1420,7 @@ export const insertSceneAfterAction = authActionClient
         episode_id: scene.episode_id,
         order_index: sourceOrder + 1,
       } as any)
-      .select('id')
+      .select("id")
       .single();
     if (insertErr) throw new Error(`insert scene: ${insertErr.message}`);
 
@@ -1407,43 +1440,43 @@ export const splitSceneAction = authActionClient
     }),
   )
   .action(async ({ parsedInput, ctx }) => {
-    const { findSplitPoint, SYLLABLE_BUDGET } = await import(
-      '@/app/(app-pages)/projects/_domain/dialogue-split'
-    );
+    const { findSplitPoint, SYLLABLE_BUDGET } =
+      await import("@/app/(app-pages)/projects/_domain/dialogue-split");
     const supabase = await createSupabaseClient();
 
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols
       .select(
-        'id, title, action, dialogue, series_id, episode_id, location_id, order_index' as any,
+        "id, title, action, dialogue, series_id, episode_id, location_id, order_index" as any,
       )
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) throw new Error('Scène introuvable.');
+    if (!row) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
 
     const split = findSplitPoint(
-      scene.dialogue ?? '',
+      scene.dialogue ?? "",
       parsedInput.syllableBudget ?? SYLLABLE_BUDGET[15],
     );
     if (!split) {
       throw new Error(
-        'Le dialogue tient déjà dans une scène — pas besoin de découper.',
+        "Le dialogue tient déjà dans une scène — pas besoin de découper.",
       );
     }
 
     // 1. Trim the source scene's dialogue to the first segment.
-    const trimmedDialogue = split.firstLines.join('\n');
+    const trimmedDialogue = split.firstLines.join("\n");
     {
       const { error: updateErr } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols
         .update({ dialogue: trimmedDialogue } as any)
-        .eq('id', parsedInput.sceneId);
-      if (updateErr) throw new Error(`update source scene: ${updateErr.message}`);
+        .eq("id", parsedInput.sceneId);
+      if (updateErr)
+        throw new Error(`update source scene: ${updateErr.message}`);
     }
 
     // 2. Insert the continuation scene in the same episode. To preserve
@@ -1454,34 +1487,34 @@ export const splitSceneAction = authActionClient
       // Increment downstream scenes (highest first to avoid unique-index
       // collisions if we ever add one). Plain UPDATE in a single statement.
       const { data: downstream } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-        .select('id, order_index' as any)
+        .select("id, order_index" as any)
         // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
-        .eq('episode_id' as any, scene.episode_id)
-        .gt('order_index' as any, sourceOrder)
-        .order('order_index' as any, { ascending: false });
+        .eq("episode_id" as any, scene.episode_id)
+        .gt("order_index" as any, sourceOrder)
+        .order("order_index" as any, { ascending: false });
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
       for (const s of (downstream ?? []) as any[]) {
         await supabase
-          .from('scenes')
+          .from("scenes")
           // biome-ignore lint/suspicious/noExplicitAny: cols
           .update({ order_index: s.order_index + 1 } as any)
-          .eq('id', s.id);
+          .eq("id", s.id);
       }
     }
 
     const continuationTitle =
-      typeof scene.title === 'string' && scene.title.trim().length > 0
+      typeof scene.title === "string" && scene.title.trim().length > 0
         ? `${scene.title.trim()} — suite`
-        : 'Suite de scène';
+        : "Suite de scène";
     const { data: inserted, error: insertErr } = await supabase
-      .from('scenes')
+      .from("scenes")
       .insert({
         title: continuationTitle,
-        action: '',
-        dialogue: split.rest.join('\n'),
-        script: '',
+        action: "",
+        dialogue: split.rest.join("\n"),
+        script: "",
         series_id: scene.series_id,
         owner_id: ctx.userId,
         location_id: scene.location_id,
@@ -1489,7 +1522,7 @@ export const splitSceneAction = authActionClient
         episode_id: scene.episode_id,
         order_index: sourceOrder + 1,
       } as any)
-      .select('id')
+      .select("id")
       .single();
     if (insertErr) throw new Error(`insert continuation: ${insertErr.message}`);
 
@@ -1511,14 +1544,15 @@ export const splitSceneAction = authActionClient
 // variant becomes the canonical keyframe (later fed to Kling for video).
 // ---------------------------------------------------------------------------
 
-const sceneImageGenerator: SceneImageGenerator = new NanoBananaSceneImageGenerator();
+const sceneImageGenerator: SceneImageGenerator =
+  new NanoBananaSceneImageGenerator();
 
 export const generateSceneImagesAction = authActionClient
   .schema(
     z.object({
       sceneId: z.string().uuid(),
       /** Which keyframe we're generating: opening or closing still. */
-      frame: z.enum(['start', 'end']).default('start'),
+      frame: z.enum(["start", "end"]).default("start"),
       count: z.number().int().min(1).max(4).default(2),
       /** Optional iteration hint. When provided we persist it on the scene
        *  (in the per-frame hint column) and feed it to the generator. */
@@ -1533,34 +1567,34 @@ export const generateSceneImagesAction = authActionClient
     //    and dialogue too so the FIN frame can be enriched with the
     //    expected camera-end + last-line emotional cue.
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: per-frame hint cols
       .select(
         `id, title, action, dialogue, action_plan, ${cols.hint}, start_image_url, series_id, episode_id, order_index,
          series:series(style),
          episode:episodes(id, title)` as any,
       )
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) throw new Error('Scène introuvable.');
+    if (!row) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
     const projectId: string = scene.series_id;
-    const styleId: string = scene.series?.style ?? 'natural';
+    const styleId: string = scene.series?.style ?? "natural";
 
     // 2. Load characters + locations with their reference photos.
     const [charsRes, locsRes] = await Promise.all([
       supabase
-        .from('characters')
+        .from("characters")
         // biome-ignore lint/suspicious/noExplicitAny: image_url
-        .select('id, name, description, image_url' as any)
-        .eq('series_id', projectId),
+        .select("id, name, description, image_url" as any)
+        .eq("series_id", projectId),
       supabase
-        .from('locations')
+        .from("locations")
         // biome-ignore lint/suspicious/noExplicitAny: image_url
-        .select('id, name, description, image_url' as any)
-        .eq('series_id', projectId),
+        .select("id, name, description, image_url" as any)
+        .eq("series_id", projectId),
     ]);
     if (charsRes.error) throw new Error(charsRes.error.message);
     if (locsRes.error) throw new Error(locsRes.error.message);
@@ -1569,26 +1603,28 @@ export const generateSceneImagesAction = authActionClient
     const characters = ((charsRes.data ?? []) as any[]).map((c) => ({
       id: c.id,
       name: c.name,
-      description: c.description ?? '',
+      description: c.description ?? "",
       imageUrl: c.image_url ?? null,
     }));
 
     // 3. Resolve episode-level context (scene N/total + previous beat) so
     //    the compiler can pin a tight "Episode context" block at the top of
     //    the prompt — anchors identity / setting on long episodes.
-    let sceneContext: {
-      episodeTitle?: string;
-      sceneIndex?: number;
-      sceneTotal?: number;
-      previousBeat?: string;
-    } | undefined;
+    let sceneContext:
+      | {
+          episodeTitle?: string;
+          sceneIndex?: number;
+          sceneTotal?: number;
+          previousBeat?: string;
+        }
+      | undefined;
     if (scene.episode_id) {
       const { data: siblingScenes } = await supabase
-        .from('scenes')
+        .from("scenes")
         // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
-        .select('id, action, order_index' as any)
-        .eq('episode_id', scene.episode_id)
-        .order('order_index' as any, { ascending: true });
+        .select("id, action, order_index" as any)
+        .eq("episode_id", scene.episode_id)
+        .order("order_index" as any, { ascending: true });
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
       const sibs = (siblingScenes ?? []) as any[];
       const myIdx = sibs.findIndex((s) => s.id === scene.id);
@@ -1603,14 +1639,15 @@ export const generateSceneImagesAction = authActionClient
 
     // 4. Compile Omni prompt for the LLM (same compiler the UI uses live).
     const omni = compileSceneToOmni({
-      action: scene.action ?? '',
-      actionPlan: scene.action_plan ?? '',
-      dialogue: scene.dialogue ?? '',
+      action: scene.action ?? "",
+      actionPlan: scene.action_plan ?? "",
+      dialogue: scene.dialogue ?? "",
       characters: characters.map((c) => ({
         id: c.id,
         name: c.name,
         description: c.description,
         imageUrl: c.imageUrl,
+        visualDescriptor: c.visualDescriptor,
       })),
       style: stylePresetById(styleId) ?? null,
       context: sceneContext,
@@ -1618,7 +1655,7 @@ export const generateSceneImagesAction = authActionClient
 
     if (!omni.prompt) {
       throw new Error(
-        'La scène est vide — écris au moins l\'action avant de générer.',
+        "La scène est vide — écris au moins l'action avant de générer.",
       );
     }
 
@@ -1628,7 +1665,7 @@ export const generateSceneImagesAction = authActionClient
     //    Includes action_plan so a character introduced only in the
     //    camera plan still gets its photo through to the generator.
     const haystack =
-      `${scene.action ?? ''}\n${scene.action_plan ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
+      `${scene.action ?? ""}\n${scene.action_plan ?? ""}\n${scene.dialogue ?? ""}`.toLowerCase();
     const usedRefs: SceneKeyframeReference[] = [];
     const charsByOrder = [...characters]
       .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
@@ -1643,19 +1680,20 @@ export const generateSceneImagesAction = authActionClient
         label: c.name,
         description: c.description,
         imageUrl: c.imageUrl,
-        kind: 'character',
+        kind: "character",
       });
     }
 
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-    const locations = ((locsRes.data ?? []) as any[])
-      .filter((l) => l.image_url && haystack.includes(l.name.toLowerCase()));
+    const locations = ((locsRes.data ?? []) as any[]).filter(
+      (l) => l.image_url && haystack.includes(l.name.toLowerCase()),
+    );
     for (const l of locations) {
       usedRefs.push({
         label: l.name,
-        description: l.description ?? '',
+        description: l.description ?? "",
         imageUrl: l.image_url,
-        kind: 'location',
+        kind: "location",
       });
     }
 
@@ -1664,17 +1702,17 @@ export const generateSceneImagesAction = authActionClient
     //     so Nano Banana renders a LATER moment of the same shot instead of
     //     inventing a disconnected closing image (test report §1).
     const startImageForContinuity: string | null =
-      parsedInput.frame === 'end' ? scene.start_image_url ?? null : null;
+      parsedInput.frame === "end" ? (scene.start_image_url ?? null) : null;
     if (startImageForContinuity) {
       // Push at the FRONT so the continuity image is "Image 1" in the
       // legend — the model gives the first reference the most weight, and
       // we want the spatial anchor to dominate over identity refs.
       usedRefs.unshift({
-        label: 'Image de départ — continuité spatiale',
+        label: "Image de départ — continuité spatiale",
         description:
-          'Frame validée du début de ce même plan. Mêmes personnages / décor / lumière / cadrage.',
+          "Frame validée du début de ce même plan. Mêmes personnages / décor / lumière / cadrage.",
         imageUrl: startImageForContinuity,
-        kind: 'continuity',
+        kind: "continuity",
       });
     }
 
@@ -1689,7 +1727,7 @@ export const generateSceneImagesAction = authActionClient
       const dropped = usedRefs
         .slice(MAX_REFS)
         .map((r) => `${r.kind}:${r.label}`)
-        .join(', ');
+        .join(", ");
       console.warn(
         `[SceneImage] reference cap reached — keeping first ${MAX_REFS}, dropping: ${dropped}`,
       );
@@ -1698,7 +1736,7 @@ export const generateSceneImagesAction = authActionClient
 
     // Lightweight payload audit so we can spot oversize / malformed inputs
     // when the SDK throws "fetch failed".
-    console.log('[SceneImage] generating', {
+    console.log("[SceneImage] generating", {
       sceneId: parsedInput.sceneId,
       count: parsedInput.count,
       promptChars: omni.prompt.length,
@@ -1712,16 +1750,16 @@ export const generateSceneImagesAction = authActionClient
 
     // 5. Mark frame as generating BEFORE the call so the UI can poll/show.
     await updateSceneImage(supabase, parsedInput.sceneId, {
-      [cols.status]: 'generating',
+      [cols.status]: "generating",
       [cols.error]: null,
     });
 
     // 6. Fan out N parallel calls. Resolve the hint: prefer what the user
     //    just typed (parsedInput.hint), else the persisted per-frame hint.
     const effectiveHint =
-      typeof parsedInput.hint === 'string'
+      typeof parsedInput.hint === "string"
         ? parsedInput.hint
-        : (scene[cols.hint] ?? '');
+        : (scene[cols.hint] ?? "");
 
     // Frame-orientation suffix: nudge Nano Banana toward the right instant.
     // Build the frame-orientation cue. For the END frame we enrich with
@@ -1729,23 +1767,21 @@ export const generateSceneImagesAction = authActionClient
     // captures the EXACT moment the scene closes on (not a generic
     // "conclusion"). For the START frame, we focus on opening posture.
     let frameHint: string;
-    if (parsedInput.frame === 'start') {
+    if (parsedInput.frame === "start") {
       frameHint =
-        'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.';
+        "Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s'amorcent, geste qui commence.";
     } else {
       const parts: string[] = [
-        'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive — ce que la caméra cadre à la dernière seconde avant la coupe.',
+        "Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive — ce que la caméra cadre à la dernière seconde avant la coupe.",
       ];
-      const planTail = String(scene.action_plan ?? '').trim();
+      const planTail = String(scene.action_plan ?? "").trim();
       if (planTail) {
         // The plan often ends with a "puis remonter sur @X" — that tail
         // is the closing shot. We pass the WHOLE plan since Nano Banana
         // can pick the relevant ending portion itself.
         parts.push(`Plan caméra de la scène : ${planTail}`);
       }
-      const lastDialogue = parseLastDialogueLine(
-        String(scene.dialogue ?? ''),
-      );
+      const lastDialogue = parseLastDialogueLine(String(scene.dialogue ?? ""));
       if (lastDialogue.speaker && lastDialogue.line) {
         parts.push(
           `Dernière réplique prononcée juste avant ce moment : ${lastDialogue.speaker} — « ${lastDialogue.line} ». Cadre l\'expression / la posture qui découle de cette réplique (réaction, après-coup).`,
@@ -1755,7 +1791,7 @@ export const generateSceneImagesAction = authActionClient
           `Dernière réplique : « ${lastDialogue.line} ». Cadre la posture qui en découle.`,
         );
       }
-      frameHint = parts.join('\n');
+      frameHint = parts.join("\n");
     }
     const hintWithFrame = effectiveHint
       ? `${frameHint}\n${effectiveHint}`
@@ -1766,18 +1802,18 @@ export const generateSceneImagesAction = authActionClient
     // prompts. The translator preserves Omni tags (<<<element_N>>>,
     // <<<image_N>>>) and shot codes verbatim.
     const apiKeyT = process.env.GEMINI_API_KEY;
-    if (!apiKeyT) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKeyT) throw new Error("GEMINI_API_KEY manquant.");
     const translatorPhase1 = new GoogleGenAI({ apiKey: apiKeyT });
     const [omniPromptEn, hintEn] = await Promise.all([
       translateToEnglish(translatorPhase1, omni.prompt),
       translateToEnglish(translatorPhase1, hintWithFrame),
     ]);
 
-    console.log('\n=== [generateSceneImagesAction] OMNI (EN) ===');
+    console.log("\n=== [generateSceneImagesAction] OMNI (EN) ===");
     console.log(omniPromptEn);
-    console.log('\n=== [generateSceneImagesAction] HINT (EN) ===');
+    console.log("\n=== [generateSceneImagesAction] HINT (EN) ===");
     console.log(hintEn);
-    console.log('=== [generateSceneImagesAction] END ===\n');
+    console.log("=== [generateSceneImagesAction] END ===\n");
 
     let outputs;
     try {
@@ -1786,15 +1822,15 @@ export const generateSceneImagesAction = authActionClient
           sceneImageGenerator.generate({
             prompt: omniPromptEn,
             references: cappedRefs,
-            aspectRatio: '9:16',
+            aspectRatio: "9:16",
             hint: hintEn,
           }),
         ),
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+      const msg = err instanceof Error ? err.message : "Erreur inconnue";
       await updateSceneImage(supabase, parsedInput.sceneId, {
-        [cols.status]: 'error',
+        [cols.status]: "error",
         [cols.error]: msg,
       });
       throw new Error(msg);
@@ -1802,10 +1838,10 @@ export const generateSceneImagesAction = authActionClient
 
     // 7. Persist variants — append to keep older drafts available.
     const { data: existingRow } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: per-frame variants col
       .select(cols.variants as any)
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const prior: any[] = Array.isArray((existingRow as any)?.[cols.variants])
@@ -1820,7 +1856,7 @@ export const generateSceneImagesAction = authActionClient
 
     // biome-ignore lint/suspicious/noExplicitAny: dynamic column patch
     const finalPatch: any = {
-      [cols.status]: 'ready',
+      [cols.status]: "ready",
       [cols.variants]: merged,
       [cols.error]: null,
     };
@@ -1829,9 +1865,7 @@ export const generateSceneImagesAction = authActionClient
     }
     await updateSceneImage(supabase, parsedInput.sceneId, finalPatch);
 
-    revalidatePath(
-      `/projects/${projectId}/scenes/${parsedInput.sceneId}`,
-    );
+    revalidatePath(`/projects/${projectId}/scenes/${parsedInput.sceneId}`);
     return { frame: parsedInput.frame, variants: newVariants };
   });
 
@@ -1848,25 +1882,23 @@ export const enhanceImagePromptAction = authActionClient
   .schema(
     z.object({
       sceneId: z.string().uuid(),
-      frame: z.enum(['start', 'end']),
+      frame: z.enum(["start", "end"]),
       /** What the user typed so far. May be empty — the enhancer drafts
        *  from scratch when nothing is there yet. */
-      userPrompt: z.string().max(4_000).default(''),
+      userPrompt: z.string().max(4_000).default(""),
     }),
   )
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
 
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: per-frame cols
-      .select(
-        'id, series_id, start_image_url, end_image_url' as any,
-      )
-      .eq('id', parsedInput.sceneId)
+      .select("id, series_id, start_image_url, end_image_url" as any)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) throw new Error('Scène introuvable.');
+    if (!row) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
 
@@ -1876,19 +1908,19 @@ export const enhanceImagePromptAction = authActionClient
     // selected start variant as anchor. Falls back to the end image if
     // somehow only that exists.
     const anchor =
-      parsedInput.frame === 'end'
+      parsedInput.frame === "end"
         ? (scene.start_image_url ?? scene.end_image_url ?? null)
         : (scene.start_image_url ?? scene.end_image_url ?? null);
     if (!anchor) {
       throw new Error(
-        'Aucune image de référence — génère ou importe d\'abord une image pour qu\'on puisse l\'analyser.',
+        "Aucune image de référence — génère ou importe d'abord une image pour qu'on puisse l'analyser.",
       );
     }
 
     const { data: chars, error: charsErr } = await supabase
-      .from('characters')
-      .select('name')
-      .eq('series_id', scene.series_id);
+      .from("characters")
+      .select("name")
+      .eq("series_id", scene.series_id);
     if (charsErr) throw new Error(charsErr.message);
     const knownCharacterNames = (chars ?? [])
       .map((c) => (c as { name: string | null }).name)
@@ -1917,32 +1949,32 @@ async function generateSceneImagesCore(
 ): Promise<{ sceneId: string; variants: SceneImageVariant[] } | null> {
   const cols = FRAME_COLS[frame];
   const { data: row, error } = await supabase
-    .from('scenes')
+    .from("scenes")
     // biome-ignore lint/suspicious/noExplicitAny: per-frame hint col
     .select(
       `id, action, dialogue, action_plan, ${cols.hint}, series_id,
        series:series(style)` as any,
     )
-    .eq('id', sceneId)
+    .eq("id", sceneId)
     .maybeSingle();
   if (error) throw new Error(error.message);
   if (!row) return null;
   // biome-ignore lint/suspicious/noExplicitAny: untyped row
   const scene = row as any;
   const projectId: string = scene.series_id;
-  const styleId: string = scene.series?.style ?? 'natural';
+  const styleId: string = scene.series?.style ?? "natural";
 
   const [charsRes, locsRes] = await Promise.all([
     supabase
-      .from('characters')
+      .from("characters")
       // biome-ignore lint/suspicious/noExplicitAny: image_url
-      .select('id, name, description, image_url' as any)
-      .eq('series_id', projectId),
+      .select("id, name, description, image_url" as any)
+      .eq("series_id", projectId),
     supabase
-      .from('locations')
+      .from("locations")
       // biome-ignore lint/suspicious/noExplicitAny: image_url
-      .select('id, name, description, image_url' as any)
-      .eq('series_id', projectId),
+      .select("id, name, description, image_url" as any)
+      .eq("series_id", projectId),
   ]);
   if (charsRes.error) throw new Error(charsRes.error.message);
   if (locsRes.error) throw new Error(locsRes.error.message);
@@ -1951,14 +1983,15 @@ async function generateSceneImagesCore(
   const characters = ((charsRes.data ?? []) as any[]).map((c) => ({
     id: c.id,
     name: c.name,
-    description: c.description ?? '',
+    description: c.description ?? "",
     imageUrl: c.image_url ?? null,
+    visualDescriptor: c.visual_descriptor ?? null,
   }));
 
   const omni = compileSceneToOmni({
-    action: scene.action ?? '',
-    actionPlan: scene.action_plan ?? '',
-    dialogue: scene.dialogue ?? '',
+    action: scene.action ?? "",
+    actionPlan: scene.action_plan ?? "",
+    dialogue: scene.dialogue ?? "",
     characters,
     style: stylePresetById(styleId) ?? null,
   });
@@ -1969,7 +2002,7 @@ async function generateSceneImagesCore(
   // otherwise be filtered out and their reference photo wouldn't reach
   // the keyframe generator. Same fix as the animate flow uses.
   const haystack =
-    `${scene.action ?? ''}\n${scene.action_plan ?? ''}\n${scene.dialogue ?? ''}`.toLowerCase();
+    `${scene.action ?? ""}\n${scene.action_plan ?? ""}\n${scene.dialogue ?? ""}`.toLowerCase();
   const usedRefs: SceneKeyframeReference[] = [];
   const charsByOrder = [...characters]
     .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
@@ -1984,41 +2017,42 @@ async function generateSceneImagesCore(
       label: c.name,
       description: c.description,
       imageUrl: c.imageUrl,
-      kind: 'character',
+      kind: "character",
     });
   }
   // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-  const locations = ((locsRes.data ?? []) as any[])
-    .filter((l) => l.image_url && haystack.includes(l.name.toLowerCase()));
+  const locations = ((locsRes.data ?? []) as any[]).filter(
+    (l) => l.image_url && haystack.includes(l.name.toLowerCase()),
+  );
   for (const l of locations) {
     usedRefs.push({
       label: l.name,
-      description: l.description ?? '',
+      description: l.description ?? "",
       imageUrl: l.image_url,
-      kind: 'location',
+      kind: "location",
     });
   }
 
   await updateSceneImage(supabase, sceneId, {
-    [cols.status]: 'generating',
+    [cols.status]: "generating",
     [cols.error]: null,
   });
 
   const persistedHint =
-    typeof scene[cols.hint] === 'string' ? scene[cols.hint] : '';
+    typeof scene[cols.hint] === "string" ? scene[cols.hint] : "";
   let frameHint: string;
-  if (frame === 'start') {
+  if (frame === "start") {
     frameHint =
-      'Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s\'amorcent, geste qui commence.';
+      "Cadre cet instant comme le tout DÉBUT de la scène : posture initiale, regards qui s'amorcent, geste qui commence.";
   } else {
     const parts: string[] = [
-      'Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive — ce que la caméra cadre à la dernière seconde avant la coupe.',
+      "Cadre cet instant comme la toute FIN de la scène : posture finale, geste accompli, expression conclusive — ce que la caméra cadre à la dernière seconde avant la coupe.",
     ];
-    const planTail = String(scene.action_plan ?? '').trim();
+    const planTail = String(scene.action_plan ?? "").trim();
     if (planTail) {
       parts.push(`Plan caméra de la scène : ${planTail}`);
     }
-    const lastDialogue = parseLastDialogueLine(String(scene.dialogue ?? ''));
+    const lastDialogue = parseLastDialogueLine(String(scene.dialogue ?? ""));
     if (lastDialogue.speaker && lastDialogue.line) {
       parts.push(
         `Dernière réplique prononcée juste avant ce moment : ${lastDialogue.speaker} — « ${lastDialogue.line} ». Cadre l\'expression / la posture qui découle de cette réplique.`,
@@ -2028,7 +2062,7 @@ async function generateSceneImagesCore(
         `Dernière réplique : « ${lastDialogue.line} ». Cadre la posture qui en découle.`,
       );
     }
-    frameHint = parts.join('\n');
+    frameHint = parts.join("\n");
   }
   const hintWithFrame = persistedHint
     ? `${frameHint}\n${persistedHint}`
@@ -2038,7 +2072,7 @@ async function generateSceneImagesCore(
   // single-scene action above. Tags survive thanks to the translator's
   // strict preservation rule.
   const apiKeyB = process.env.GEMINI_API_KEY;
-  if (!apiKeyB) throw new Error('GEMINI_API_KEY manquant.');
+  if (!apiKeyB) throw new Error("GEMINI_API_KEY manquant.");
   const translatorBulk = new GoogleGenAI({ apiKey: apiKeyB });
   const [omniPromptEn, hintEn] = await Promise.all([
     translateToEnglish(translatorBulk, omni.prompt),
@@ -2052,25 +2086,25 @@ async function generateSceneImagesCore(
         sceneImageGenerator.generate({
           prompt: omniPromptEn,
           references: usedRefs,
-          aspectRatio: '9:16',
+          aspectRatio: "9:16",
           hint: hintEn,
         }),
       ),
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+    const msg = err instanceof Error ? err.message : "Erreur inconnue";
     await updateSceneImage(supabase, sceneId, {
-      [cols.status]: 'error',
+      [cols.status]: "error",
       [cols.error]: msg,
     });
     throw err;
   }
 
   const { data: existingRow } = await supabase
-    .from('scenes')
+    .from("scenes")
     // biome-ignore lint/suspicious/noExplicitAny: per-frame variants col
     .select(cols.variants as any)
-    .eq('id', sceneId)
+    .eq("id", sceneId)
     .maybeSingle();
   // biome-ignore lint/suspicious/noExplicitAny: untyped row
   const prior: any[] = Array.isArray((existingRow as any)?.[cols.variants])
@@ -2084,7 +2118,7 @@ async function generateSceneImagesCore(
   const merged = [...newVariants, ...prior].slice(0, 12);
 
   await updateSceneImage(supabase, sceneId, {
-    [cols.status]: 'ready',
+    [cols.status]: "ready",
     [cols.variants]: merged,
     [cols.error]: null,
   });
@@ -2110,27 +2144,27 @@ export const generateEpisodeImagesAction = authActionClient
     const supabase = await createSupabaseClient();
 
     const { data: episodeRow, error: epErr } = await supabase
-      .from('episodes')
-      .select('series_id')
-      .eq('id', parsedInput.episodeId)
+      .from("episodes")
+      .select("series_id")
+      .eq("id", parsedInput.episodeId)
       .maybeSingle();
     if (epErr) throw new Error(epErr.message);
-    if (!episodeRow) throw new Error('Épisode introuvable.');
+    if (!episodeRow) throw new Error("Épisode introuvable.");
     const projectId = episodeRow.series_id as string;
 
     const { data: sceneRows, error: scenesErr } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
       .select(
-        'id, action, dialogue, start_image_url, end_image_url, created_at' as any,
+        "id, action, dialogue, start_image_url, end_image_url, created_at" as any,
       )
-      .eq('episode_id', parsedInput.episodeId)
-      .order('created_at', { ascending: true });
+      .eq("episode_id", parsedInput.episodeId)
+      .order("created_at", { ascending: true });
     if (scenesErr) throw new Error(scenesErr.message);
 
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     const scenes = ((sceneRows ?? []) as any[]).filter((s) => {
-      if (!String(s.action ?? '').trim() && !String(s.dialogue ?? '').trim()) {
+      if (!String(s.action ?? "").trim() && !String(s.dialogue ?? "").trim()) {
         return false; // empty scene — nothing to generate
       }
       // Bulk pass generates BOTH frames per scene. If both are already
@@ -2150,32 +2184,45 @@ export const generateEpisodeImagesAction = authActionClient
 
     // Concurrency = 2: enough to amortize, low enough to avoid quota errors.
     const queue = [...scenes];
-    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
-      while (queue.length > 0) {
-        const next = queue.shift();
-        if (!next) break;
-        try {
-          // Generate the missing frame(s). If a frame is already validated
-          // and the user didn't ask for re-gen, leave it alone.
-          const needStart =
-            parsedInput.includeAlreadyValidated || !next.start_image_url;
-          const needEnd =
-            parsedInput.includeAlreadyValidated || !next.end_image_url;
-          if (needStart) {
-            await generateSceneImagesCore(supabase, next.id, parsedInput.count, 'start');
+    const workers = Array.from(
+      { length: Math.min(2, queue.length) },
+      async () => {
+        while (queue.length > 0) {
+          const next = queue.shift();
+          if (!next) break;
+          try {
+            // Generate the missing frame(s). If a frame is already validated
+            // and the user didn't ask for re-gen, leave it alone.
+            const needStart =
+              parsedInput.includeAlreadyValidated || !next.start_image_url;
+            const needEnd =
+              parsedInput.includeAlreadyValidated || !next.end_image_url;
+            if (needStart) {
+              await generateSceneImagesCore(
+                supabase,
+                next.id,
+                parsedInput.count,
+                "start",
+              );
+            }
+            if (needEnd) {
+              await generateSceneImagesCore(
+                supabase,
+                next.id,
+                parsedInput.count,
+                "end",
+              );
+            }
+            generated.push(next.id);
+          } catch (err) {
+            errors.push({
+              sceneId: next.id,
+              message: err instanceof Error ? err.message : "Erreur inconnue",
+            });
           }
-          if (needEnd) {
-            await generateSceneImagesCore(supabase, next.id, parsedInput.count, 'end');
-          }
-          generated.push(next.id);
-        } catch (err) {
-          errors.push({
-            sceneId: next.id,
-            message: err instanceof Error ? err.message : 'Erreur inconnue',
-          });
         }
-      }
-    });
+      },
+    );
     await Promise.all(workers);
 
     revalidatePath(`/projects/${projectId}`);
@@ -2198,7 +2245,7 @@ export const importSceneImageAction = authActionClient
     z.object({
       sceneId: z.string().uuid(),
       projectId: z.string().uuid(),
-      frame: z.enum(['start', 'end']).default('start'),
+      frame: z.enum(["start", "end"]).default("start"),
       /** Data URL or remote URL. Caller resizes via resize-image.ts. */
       imageUrl: z.string().min(1),
     }),
@@ -2207,10 +2254,10 @@ export const importSceneImageAction = authActionClient
     const supabase = await createSupabaseClient();
     const cols = FRAME_COLS[parsedInput.frame];
     const { data: existingRow } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: per-frame variants col
       .select(cols.variants as any)
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const prior: any[] = Array.isArray((existingRow as any)?.[cols.variants])
@@ -2222,7 +2269,7 @@ export const importSceneImageAction = authActionClient
     ].slice(0, 12);
 
     await updateSceneImage(supabase, parsedInput.sceneId, {
-      [cols.status]: 'ready',
+      [cols.status]: "ready",
       [cols.variants]: merged,
       [cols.url]: parsedInput.imageUrl,
       [cols.error]: null,
@@ -2265,7 +2312,7 @@ export const editSceneImageAction = authActionClient
     z.object({
       sceneId: z.string().uuid(),
       projectId: z.string().uuid(),
-      frame: z.enum(['start', 'end']).default('start'),
+      frame: z.enum(["start", "end"]).default("start"),
       /** English instruction, already compiled by the client. */
       instruction: z.string().min(1).max(4000),
       /** Optional reference images to merge in (e.g. character photo when
@@ -2277,7 +2324,7 @@ export const editSceneImageAction = authActionClient
             label: z.string().min(1).max(120),
             description: z.string().max(240).optional(),
             role: z
-              .enum(['general', 'pose', 'identity', 'lighting', 'composition'])
+              .enum(["general", "pose", "identity", "lighting", "composition"])
               .optional(),
           }),
         )
@@ -2291,7 +2338,7 @@ export const editSceneImageAction = authActionClient
        *  (e.g. when running a stylistic edit that should NOT preserve
        *  identity). */
       autoInjectCast: z.boolean().optional().default(true),
-      aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
+      aspectRatio: z.enum(["9:16", "16:9", "1:1"]).optional(),
       /** Which editor to use. Defaults to the env-configured DEFAULT_IMAGE_EDITOR. */
       editorId: z.enum(imageEditorIds).optional(),
     }),
@@ -2306,12 +2353,12 @@ export const editSceneImageAction = authActionClient
     //    character identity / introducing strangers because the model only
     //    saw the source frame, not the original reference photos).
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: per-frame cols pending gen-types
       .select(
         `${cols.url}, ${cols.variants}, action, dialogue, action_plan, series_id` as any,
       )
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
@@ -2319,7 +2366,7 @@ export const editSceneImageAction = authActionClient
     const sourceUrl: string | null = sceneRow?.[cols.url] ?? null;
     if (!sourceUrl) {
       throw new Error(
-        `Aucune image ${parsedInput.frame === 'start' ? 'de départ' : "d'arrivée"} sélectionnée — édite après en avoir choisi une.`,
+        `Aucune image ${parsedInput.frame === "start" ? "de départ" : "d'arrivée"} sélectionnée — édite après en avoir choisi une.`,
       );
     }
 
@@ -2331,21 +2378,21 @@ export const editSceneImageAction = authActionClient
     const userRefUrls = new Set(userRefs.map((r) => r.imageUrl));
     let autoRefs: EditImageReference[] = [];
     if (parsedInput.autoInjectCast !== false && sceneRow.series_id) {
-      const haystack = `${String(sceneRow.action ?? '')}\n${String(
-        sceneRow.action_plan ?? '',
-      )}\n${String(sceneRow.dialogue ?? '')}`.toLowerCase();
-      const haystackHasContent = haystack.replace(/\s+/g, '').length > 0;
+      const haystack = `${String(sceneRow.action ?? "")}\n${String(
+        sceneRow.action_plan ?? "",
+      )}\n${String(sceneRow.dialogue ?? "")}`.toLowerCase();
+      const haystackHasContent = haystack.replace(/\s+/g, "").length > 0;
 
       const { data: chars } = await supabase
-        .from('characters')
+        .from("characters")
         // biome-ignore lint/suspicious/noExplicitAny: image_url
-        .select('id, name, description, image_url' as any)
-        .eq('series_id', sceneRow.series_id);
+        .select("id, name, description, image_url" as any)
+        .eq("series_id", sceneRow.series_id);
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
       const allChars = ((chars ?? []) as any[]).filter(
         (c) =>
           c.image_url &&
-          typeof c.name === 'string' &&
+          typeof c.name === "string" &&
           !userRefUrls.has(c.image_url),
       );
       // Try to scope to characters actually mentioned in the scene text.
@@ -2372,18 +2419,18 @@ export const editSceneImageAction = authActionClient
         imageUrl: c.image_url as string,
         label: c.name as string,
         description:
-          typeof c.description === 'string' && c.description.trim()
+          typeof c.description === "string" && c.description.trim()
             ? `Personnage du projet (${c.description.trim().slice(0, 60)})`
-            : 'Personnage du projet',
-        role: 'identity' as const,
+            : "Personnage du projet",
+        role: "identity" as const,
       }));
       console.log(
         `[SceneImage edit] auto-injected ${autoRefs.length} identity ref(s)${
           fallbackUsed
-            ? ` [fallback: scene text ${haystackHasContent ? 'matches no catalog name' : 'is empty'}, sending full cast]`
-            : ''
+            ? ` [fallback: scene text ${haystackHasContent ? "matches no catalog name" : "is empty"}, sending full cast]`
+            : ""
         }:`,
-        autoRefs.map((r) => r.label).join(', ') || '∅',
+        autoRefs.map((r) => r.label).join(", ") || "∅",
       );
     }
 
@@ -2395,8 +2442,8 @@ export const editSceneImageAction = authActionClient
     if (mergedRefs.length > MAX_REFS) {
       const dropped = mergedRefs
         .slice(MAX_REFS)
-        .map((r) => `${r.role ?? 'general'}:${r.label}`)
-        .join(', ');
+        .map((r) => `${r.role ?? "general"}:${r.label}`)
+        .join(", ");
       console.warn(
         `[SceneImage edit] reference cap reached — keeping first ${MAX_REFS}, dropping: ${dropped}`,
       );
@@ -2409,7 +2456,7 @@ export const editSceneImageAction = authActionClient
       imageUrl: sourceUrl,
       instruction: parsedInput.instruction,
       references: mergedRefs,
-      aspectRatio: parsedInput.aspectRatio ?? '9:16',
+      aspectRatio: parsedInput.aspectRatio ?? "9:16",
     });
 
     // 3. Persist as a new variant + select it. Same merge logic as the
@@ -2423,7 +2470,7 @@ export const editSceneImageAction = authActionClient
     ].slice(0, 12);
 
     await updateSceneImage(supabase, parsedInput.sceneId, {
-      [cols.status]: 'ready',
+      [cols.status]: "ready",
       [cols.variants]: merged,
       [cols.url]: result.imageUrl,
       [cols.error]: null,
@@ -2462,12 +2509,12 @@ export const editSceneImageAction = authActionClient
  */
 export interface EpisodeImageEntry {
   url: string;
-  origin: 'scene' | 'character' | 'location';
+  origin: "scene" | "character" | "location";
   // --- 'scene' fields ---
   sceneId?: string;
   sceneTitle?: string;
   sceneIndex?: number;
-  frame?: 'start' | 'end';
+  frame?: "start" | "end";
   isSelected?: boolean;
   // --- catalog fields ---
   catalogId?: string;
@@ -2487,10 +2534,10 @@ export const listEpisodeImagesAction = authActionClient
 
     // 1. Resolve the source scene's episode_id + series_id.
     const { data: src, error: srcErr } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: typed cols pending gen-types
-      .select('id, episode_id, series_id' as any)
-      .eq('id', parsedInput.sceneId)
+      .select("id, episode_id, series_id" as any)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (srcErr) throw new Error(srcErr.message);
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
@@ -2501,13 +2548,13 @@ export const listEpisodeImagesAction = authActionClient
     //    excludeCurrent — defaulting to true keeps the gallery focused on
     //    other scenes' material).
     const { data: rows, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       .select(
         // biome-ignore lint/suspicious/noExplicitAny: typed cols pending gen-types
-        'id, action, order_index, start_image_url, start_image_variants, end_image_url, end_image_variants' as any,
+        "id, action, order_index, start_image_url, start_image_variants, end_image_url, end_image_variants" as any,
       )
-      .eq('episode_id', srcRow.episode_id)
-      .order('order_index' as any, { ascending: true });
+      .eq("episode_id", srcRow.episode_id)
+      .order("order_index" as any, { ascending: true });
     if (error) throw new Error(error.message);
 
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
@@ -2517,8 +2564,9 @@ export const listEpisodeImagesAction = authActionClient
       const r = list[i];
       if (parsedInput.excludeCurrent && r.id === parsedInput.sceneId) continue;
       const sceneIndex = (r.order_index as number | null) ?? i + 1;
-      const sceneTitle = String(r.action ?? '').slice(0, 80) || `Scène ${sceneIndex}`;
-      for (const frame of ['start', 'end'] as const) {
+      const sceneTitle =
+        String(r.action ?? "").slice(0, 80) || `Scène ${sceneIndex}`;
+      for (const frame of ["start", "end"] as const) {
         const variants: any[] = Array.isArray(r[`${frame}_image_variants`])
           ? r[`${frame}_image_variants`]
           : [];
@@ -2530,7 +2578,7 @@ export const listEpisodeImagesAction = authActionClient
           if (!url || seen.has(url)) continue;
           seen.add(url);
           out.push({
-            origin: 'scene',
+            origin: "scene",
             sceneId: r.id,
             sceneTitle,
             sceneIndex,
@@ -2543,7 +2591,7 @@ export const listEpisodeImagesAction = authActionClient
         // (uploads bypass the variants list in older rows).
         if (selectedUrl && !seen.has(selectedUrl)) {
           out.push({
-            origin: 'scene',
+            origin: "scene",
             sceneId: r.id,
             sceneTitle,
             sceneIndex,
@@ -2562,36 +2610,36 @@ export const listEpisodeImagesAction = authActionClient
     if (srcRow.series_id) {
       const [charsRes, locsRes] = await Promise.all([
         supabase
-          .from('characters')
+          .from("characters")
           // biome-ignore lint/suspicious/noExplicitAny: image_url pending gen-types
-          .select('id, name, description, image_url' as any)
-          .eq('series_id', srcRow.series_id),
+          .select("id, name, description, image_url" as any)
+          .eq("series_id", srcRow.series_id),
         supabase
-          .from('locations')
+          .from("locations")
           // biome-ignore lint/suspicious/noExplicitAny: image_url pending gen-types
-          .select('id, name, description, image_url' as any)
-          .eq('series_id', srcRow.series_id),
+          .select("id, name, description, image_url" as any)
+          .eq("series_id", srcRow.series_id),
       ]);
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-      for (const c of ((charsRes.data ?? []) as any[])) {
+      for (const c of (charsRes.data ?? []) as any[]) {
         if (!c.image_url) continue;
         out.push({
-          origin: 'character',
+          origin: "character",
           url: c.image_url,
           catalogId: c.id,
-          catalogName: c.name ?? 'Personnage',
-          catalogDescription: c.description ?? '',
+          catalogName: c.name ?? "Personnage",
+          catalogDescription: c.description ?? "",
         });
       }
       // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-      for (const l of ((locsRes.data ?? []) as any[])) {
+      for (const l of (locsRes.data ?? []) as any[]) {
         if (!l.image_url) continue;
         out.push({
-          origin: 'location',
+          origin: "location",
           url: l.image_url,
           catalogId: l.id,
-          catalogName: l.name ?? 'Lieu',
-          catalogDescription: l.description ?? '',
+          catalogName: l.name ?? "Lieu",
+          catalogDescription: l.description ?? "",
         });
       }
     }
@@ -2604,7 +2652,7 @@ export const selectSceneImageAction = authActionClient
     z.object({
       sceneId: z.string().uuid(),
       projectId: z.string().uuid(),
-      frame: z.enum(['start', 'end']).default('start'),
+      frame: z.enum(["start", "end"]).default("start"),
       url: z.string(),
     }),
   )
@@ -2641,7 +2689,13 @@ export const selectSceneImageAction = authActionClient
  */
 function denormalizeOmniForVideo(
   prompt: string,
-  slots: Array<{ tag: string; kind: 'element' | 'image' | 'voice'; index: number; refId: string; label: string }>,
+  slots: Array<{
+    tag: string;
+    kind: "element" | "image" | "voice";
+    index: number;
+    refId: string;
+    label: string;
+  }>,
 ): string {
   // Build replacement map: element_N + image_N → character name. Use the
   // 'element' slot label for both since the 'image' label is suffixed with
@@ -2649,14 +2703,14 @@ function denormalizeOmniForVideo(
   const tagToName = new Map<string, string>();
   const nameByIndex = new Map<number, string>();
   for (const s of slots) {
-    if (s.kind === 'element') {
+    if (s.kind === "element") {
       tagToName.set(s.tag, s.label);
       nameByIndex.set(s.index, s.label);
     }
   }
   // image_N maps back to the same character via index.
   for (const s of slots) {
-    if (s.kind === 'image') {
+    if (s.kind === "image") {
       const name = nameByIndex.get(s.index);
       if (name) tagToName.set(s.tag, name);
     }
@@ -2664,7 +2718,7 @@ function denormalizeOmniForVideo(
 
   // 1. Drop Cast + References sections — they're a legend for image gen,
   //    pure noise (and tokens) for video.
-  const lines = prompt.split('\n');
+  const lines = prompt.split("\n");
   const kept: string[] = [];
   let skipping = false;
   for (const line of lines) {
@@ -2675,7 +2729,7 @@ function denormalizeOmniForVideo(
     if (/^##\s+/.test(line)) skipping = false;
     if (!skipping) kept.push(line);
   }
-  let out = kept.join('\n');
+  let out = kept.join("\n");
 
   // 2. Substitute every Omni tag by its plain-name counterpart.
   for (const [tag, name] of tagToName) {
@@ -2685,10 +2739,10 @@ function denormalizeOmniForVideo(
   // 3. Belt-and-suspenders: any leftover <<<...>>> placeholders (e.g. a
   //    character that wasn't in the catalog) are wiped — better an unnamed
   //    "the man" than a literal "<<<element_3>>>" leaking into the video.
-  out = out.replace(/<<<[^>]*>>>/g, 'them');
+  out = out.replace(/<<<[^>]*>>>/g, "them");
 
   // 4. Collapse runs of empty lines created by the section drops.
-  return out.replace(/\n{3,}/g, '\n\n').trim();
+  return out.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 async function updateSceneImage(
@@ -2698,10 +2752,10 @@ async function updateSceneImage(
   patch: Record<string, any>,
 ): Promise<void> {
   const { error } = await supabase
-    .from('scenes')
+    .from("scenes")
     // biome-ignore lint/suspicious/noExplicitAny: column types
     .update(patch as any)
-    .eq('id', sceneId);
+    .eq("id", sceneId);
   if (error) throw new Error(`scenes image update: ${error.message}`);
 }
 
@@ -2725,9 +2779,8 @@ async function buildKlingPrompt({
   dialogue: string;
   durationSeconds: number;
 }): Promise<string> {
-  const { buildDialogueTimeline, renderTimelinePrompt } = await import(
-    '@/app/(app-pages)/projects/_domain/dialogue-timeline'
-  );
+  const { buildDialogueTimeline, renderTimelinePrompt } =
+    await import("@/app/(app-pages)/projects/_domain/dialogue-timeline");
 
   const parts: string[] = [];
   // Camera plan takes priority — it's the user's explicit motion brief.
@@ -2739,27 +2792,27 @@ async function buildKlingPrompt({
   if (action) {
     parts.push(action);
   } else if (!actionPlan) {
-    parts.push('Subtle camera push-in, natural ambient motion.');
+    parts.push("Subtle camera push-in, natural ambient motion.");
   }
 
   if (dialogue.trim().length > 0) {
     const timeline = buildDialogueTimeline(dialogue, durationSeconds);
-    parts.push('');
+    parts.push("");
     if (timeline) {
       // Strict per-turn timeline so Kling doesn't synthesize multiple
       // voices at once. Every line gets its own non-overlapping window.
       parts.push(renderTimelinePrompt(timeline));
-      parts.push('');
+      parts.push("");
       parts.push(
-        'Audio direction: clear French dialogue, lip-synced to the speaker active in the current window. Strict turn-taking, never two voices at the same time. Minimal ambient between turns.',
+        "Audio direction: clear French dialogue, lip-synced to the speaker active in the current window. Strict turn-taking, never two voices at the same time. Minimal ambient between turns.",
       );
     } else {
-      parts.push('Audio: ambient soundscape matching the scene mood.');
+      parts.push("Audio: ambient soundscape matching the scene mood.");
     }
   } else {
-    parts.push('Audio: ambient soundscape matching the scene mood.');
+    parts.push("Audio: ambient soundscape matching the scene mood.");
   }
-  return parts.join('\n');
+  return parts.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2777,9 +2830,9 @@ export const animateSceneAction = authActionClient
       sceneId: z.string().uuid(),
       durationSeconds: z.number().int().min(1).max(15).optional(),
       aspectRatio: z
-        .enum(['9:16', '16:9', '1:1', '4:3', '3:4', '3:2', '2:3'])
+        .enum(["9:16", "16:9", "1:1", "4:3", "3:4", "3:2", "2:3"])
         .optional(),
-      resolution: z.enum(['480p', '720p', '1080p']).optional(),
+      resolution: z.enum(["480p", "720p", "1080p"]).optional(),
       provider: z.enum(sceneVideoProviderIds).optional(),
     }),
   )
@@ -2790,20 +2843,22 @@ export const animateSceneAction = authActionClient
     //    selected a variant first (via Phase 1). If not, surface a clear
     //    error before we burn a Kling credit.
     const { data: row, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols
       .select(
-        'id, action, dialogue, action_plan, start_image_url, end_image_url, series_id, opening_beat_seconds, closing_beat_seconds, series:series(style)' as any,
+        "id, action, dialogue, action_plan, start_image_url, end_image_url, series_id, opening_beat_seconds, closing_beat_seconds, video_language, series:series(style)" as any,
       )
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    if (!row) throw new Error('Scène introuvable.');
+    if (!row) throw new Error("Scène introuvable.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const scene = row as any;
+    const videoLanguage = scene.video_language ?? "en";
+
     if (!scene.start_image_url) {
       throw new Error(
-        'Aucune image de départ sélectionnée. Génère et sélectionne une variante en Phase 1 avant d\'animer.',
+        "Aucune image de départ sélectionnée. Génère et sélectionne une variante en Phase 1 avant d'animer.",
       );
     }
     // End frame is optional — when absent, Kling animates from the start
@@ -2813,23 +2868,26 @@ export const animateSceneAction = authActionClient
     //    action / actionPlan / dialogue get resolved to element_N tags
     //    consistent with what Phase 1 used for the keyframes.
     const { data: charsRows } = await supabase
-      .from('characters')
+      .from("characters")
       // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id
-      .select('id, name, description, image_url, kling_element_id' as any)
-      .eq('series_id', scene.series_id);
+      .select(
+        "id, name, description, image_url, kling_element_id, visual_descriptor" as any,
+      )
+      .eq("series_id", scene.series_id);
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     const characters = ((charsRows ?? []) as any[]).map((c) => ({
       id: c.id,
       name: c.name,
-      description: c.description ?? '',
+      description: c.description ?? "",
       imageUrl: c.image_url ?? null,
+      visualDescriptor: c.visual_descriptor ?? null,
       klingElementId: c.kling_element_id ? String(c.kling_element_id) : null,
     }));
-    const styleId: string = scene.series?.style ?? 'natural';
+    const styleId: string = scene.series?.style ?? "natural";
     const omni = compileSceneToOmni({
-      action: scene.action ?? '',
-      actionPlan: scene.action_plan ?? '',
-      dialogue: scene.dialogue ?? '',
+      action: scene.action ?? "",
+      actionPlan: scene.action_plan ?? "",
+      dialogue: scene.dialogue ?? "",
       characters,
       style: stylePresetById(styleId) ?? null,
     });
@@ -2842,9 +2900,9 @@ export const animateSceneAction = authActionClient
     //    de parole (en EN) pour aider Kling à pacer la parole + une directive
     //    audio finale.
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
     const translator = new GoogleGenAI({ apiKey });
-    const dialogueRawFr = (scene.dialogue ?? '').trim();
+    const dialogueRawFr = (scene.dialogue ?? "").trim();
     // Resolve the provider early so we can decide whether to denormalise.
     // Providers that consume Omni grammar natively (Kling v3 Omni) keep
     // the <<<element_N>>> / <<<image_N>>> tags intact; everything else
@@ -2864,13 +2922,49 @@ export const animateSceneAction = authActionClient
     const omniPromptForVideoFr = earlyProvider.capabilities.supportsOmniGrammar
       ? omni.prompt
       : denormalizeOmniForVideo(omni.prompt, omni.slots);
+    const descriptorsToTranslate = characters
+      .filter((c) => c.visualDescriptor)
+      .map((c) => c.visualDescriptor as string);
+
     const [omniPromptForVideo, dialogueEn] = await Promise.all([
-      translateToEnglish(translator, omniPromptForVideoFr),
-      dialogueRawFr ? translateToEnglish(translator, dialogueRawFr) : Promise.resolve(''),
+      translateToEnglish(translator, omniPromptForVideoFr).catch((e) => {
+        console.warn("Translation failed for omni prompt:", e);
+        return omniPromptForVideoFr;
+      }),
+      dialogueRawFr && videoLanguage === "en"
+        ? translateToEnglish(translator, dialogueRawFr).catch((e) => {
+            console.warn("Translation failed for dialogue:", e);
+            return dialogueRawFr;
+          })
+        : Promise.resolve(dialogueRawFr),
     ]);
-    const { buildDialogueTimeline, renderTimelinePrompt } = await import(
-      '@/app/(app-pages)/projects/_domain/dialogue-timeline'
+
+    // Use a simple cache to avoid redundant translations of the same descriptor
+    const translationCache = new Map<string, string>();
+    const translatedDescriptors = await Promise.all(
+      descriptorsToTranslate.map(async (d) => {
+        if (translationCache.has(d)) return translationCache.get(d)!;
+        try {
+          const t = await translateToEnglish(translator, d);
+          translationCache.set(d, t);
+          return t;
+        } catch (e) {
+          console.warn("Translation failed for visual descriptor:", e);
+          return d; // Fallback to original
+        }
+      }),
     );
+
+    // Map back translated descriptors to the character objects
+    let descriptorIdx = 0;
+    for (const char of characters) {
+      if (char.visualDescriptor) {
+        char.visualDescriptor =
+          translatedDescriptors[descriptorIdx++] || char.visualDescriptor;
+      }
+    }
+    const { buildDialogueTimeline, renderTimelinePrompt } =
+      await import("@/app/(app-pages)/projects/_domain/dialogue-timeline");
     const openingBeat = Number(scene.opening_beat_seconds ?? 0) || 0;
     const closingBeat = Number(scene.closing_beat_seconds ?? 0) || 0;
     const motionParts: string[] = [omniPromptForVideo];
@@ -2881,12 +2975,13 @@ export const animateSceneAction = authActionClient
     // doormen when the action mentions a public setting like a restaurant
     // (test report 2026-04-30 — strangers in the animated output).
     const castNames = (omni.slots ?? [])
-      .filter((s) => s.kind === 'element')
+      .filter((s) => s.kind === "element")
       .map((s) => s.label);
+
     if (castNames.length > 0) {
       motionParts.push(
-        '',
-        `Cast lock: the people in this video are ONLY ${castNames.join(', ')} — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.`,
+        "",
+        `Cast lock: the people in this video are ONLY ${castNames.join(", ")} — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.`,
       );
     }
 
@@ -2897,42 +2992,42 @@ export const animateSceneAction = authActionClient
         { openingBeatSeconds: openingBeat, closingBeatSeconds: closingBeat },
       );
       if (timeline) {
-        motionParts.push('', renderTimelinePrompt(timeline));
+        motionParts.push("", renderTimelinePrompt(timeline));
         motionParts.push(
-          '',
-          'Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.',
+          "",
+          "Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.",
         );
       } else {
-        motionParts.push('', 'Audio: ambient soundscape matching the scene mood.');
+        motionParts.push(
+          "",
+          "Audio: ambient soundscape matching the scene mood.",
+        );
       }
     } else if (openingBeat > 0 || closingBeat > 0) {
       motionParts.push(
-        '',
+        "",
         `Pacing: hold ${openingBeat}s of silence at the start and ${closingBeat}s of silence at the end. Ambient soundscape only, no speech.`,
       );
     } else {
-      motionParts.push('', 'Audio: ambient soundscape matching the scene mood.');
+      motionParts.push(
+        "",
+        "Audio: ambient soundscape matching the scene mood.",
+      );
     }
-    const motionPrompt = motionParts.join('\n');
+    const motionPrompt = motionParts.join("\n");
 
     const tokens = estimateTokenCount(motionPrompt);
-    console.log('\n=== [animateSceneAction] OMNI (EN, denormalised) ===');
-    console.log(omniPromptForVideo);
-    console.log('\n=== [animateSceneAction] KLING MOTION PROMPT ===');
-    console.log(motionPrompt);
-    console.log(`— estimated tokens: ${tokens}`);
     if (tokens > 500) {
       console.warn(
         `⚠️  Kling prompt > 500 tokens (${tokens}). Best-practice ceiling exceeded — Kling may drop tail content.`,
       );
     }
-    console.log('=== [animateSceneAction] END ===\n');
 
     // 3. Mark scene as queued before the call. We persist the picked
     //    duration so the SRT/VTT subtitle generator can rebuild the
     //    exact same timeline that was fed into the Kling prompt.
     await updateSceneVideo(supabase, parsedInput.sceneId, {
-      video_status: 'queued',
+      video_status: "queued",
       video_provider: parsedInput.provider ?? null,
       video_error: null,
       video_duration_seconds: parsedInput.durationSeconds ?? 5,
@@ -2945,14 +3040,12 @@ export const animateSceneAction = authActionClient
     //    into the keyframe BEFORE animating so the engine sees the right
     //    faces even though it can't accept refs as a separate field.
     const castWithPhotos = (omni.slots ?? [])
-      .filter((s) => s.kind === 'element')
+      .filter((s) => s.kind === "element")
       .map((s) => characters.find((c) => c.id === s.refId))
-      .filter(
-        (c): c is (typeof characters)[number] => Boolean(c && c.imageUrl),
+      .filter((c): c is (typeof characters)[number] =>
+        Boolean(c && c.imageUrl),
       );
-    const castReferenceUrls = castWithPhotos.map(
-      (c) => c.imageUrl as string,
-    );
+    const castReferenceUrls = castWithPhotos.map((c) => c.imageUrl as string);
 
     const provider = earlyProvider;
 
@@ -2970,7 +3063,7 @@ export const animateSceneAction = authActionClient
       | Array<{
           url: string;
           label: string;
-          kind: 'character' | 'location';
+          kind: "character" | "location";
           libraryElementId?: string;
         }>
       | undefined =
@@ -2978,12 +3071,14 @@ export const animateSceneAction = authActionClient
         ? castWithPhotos.map((c) => ({
             url: c.imageUrl as string,
             label: c.name,
-            kind: 'character' as const,
+            kind: "character" as const,
+            visualDescriptor: c.visualDescriptor ?? undefined,
             // When the character has been pushed to the Kling library,
             // pass its element_id so the Omni provider routes it via
             // element_list (cached embedding) instead of image_list URL.
             libraryElementId:
-              (c as { klingElementId?: string | null }).klingElementId ?? undefined,
+              (c as { klingElementId?: string | null }).klingElementId ??
+              undefined,
           }))
         : undefined;
     if (
@@ -2993,25 +3088,25 @@ export const animateSceneAction = authActionClient
       try {
         const editor = getImageEditor();
         const composeInstruction = [
-          'Place the named subjects into THIS scene image, using their reference photos as exact identity anchors (face, hair, outfit).',
-          'Keep the existing decor, lighting, time of day, and overall framing intact.',
-          'Pose / placement should match the action described below — no other people, no extras, no waiters, no bystanders.',
-          '',
-          `Action: ${String(scene.action ?? '').trim() || '(see camera plan)'}`,
-          `Camera plan: ${String(scene.action_plan ?? '').trim() || '(none)'}`,
-        ].join('\n');
+          "Place the named subjects into THIS scene image, using their reference photos as exact identity anchors (face, hair, outfit).",
+          "Keep the existing decor, lighting, time of day, and overall framing intact.",
+          "Pose / placement should match the action described below — no other people, no extras, no waiters, no bystanders.",
+          "",
+          `Action: ${String(scene.action ?? "").trim() || "(see camera plan)"}`,
+          `Camera plan: ${String(scene.action_plan ?? "").trim() || "(none)"}`,
+        ].join("\n");
         const composed = await editor.edit({
           imageUrl: scene.start_image_url,
           instruction: composeInstruction,
-          aspectRatio: parsedInput.aspectRatio ?? '9:16',
+          aspectRatio: (parsedInput.aspectRatio as any) ?? "9:16",
           references: castWithPhotos.map((c) => ({
             imageUrl: c.imageUrl as string,
             label: c.name,
             description:
               c.description.trim().length > 0
                 ? c.description.trim().slice(0, 120)
-                : 'Personnage du projet (réf. visuelle)',
-            role: 'identity' as const,
+                : "Personnage du projet (réf. visuelle)",
+            role: "identity" as const,
           })),
         });
         keyframeUrl = composed.imageUrl;
@@ -3023,10 +3118,10 @@ export const animateSceneAction = authActionClient
         // user sees what was actually fed to the video engine.
         try {
           const { data: existingRow } = await supabase
-            .from('scenes')
+            .from("scenes")
             // biome-ignore lint/suspicious/noExplicitAny: per-frame col
-            .select('start_image_variants' as any)
-            .eq('id', parsedInput.sceneId)
+            .select("start_image_variants" as any)
+            .eq("id", parsedInput.sceneId)
             .maybeSingle();
           // biome-ignore lint/suspicious/noExplicitAny: untyped row
           const prior: any[] = Array.isArray(
@@ -3041,19 +3136,22 @@ export const animateSceneAction = authActionClient
           await updateSceneImage(supabase, parsedInput.sceneId, {
             start_image_variants: merged,
             start_image_url: keyframeUrl,
-            start_image_status: 'ready',
+            start_image_status: "ready",
             start_image_error: null,
           });
           console.log(
             `[animate] keyframe pre-composed (provider ${provider.id} doesn't support refs) with ${castWithPhotos.length} cast ref(s):`,
-            castWithPhotos.map((c) => c.name).join(', '),
+            castWithPhotos.map((c) => c.name).join(", "),
           );
         } catch (persistErr) {
-          console.warn('[animate] failed to persist pre-composed keyframe:', persistErr);
+          console.warn(
+            "[animate] failed to persist pre-composed keyframe:",
+            persistErr,
+          );
         }
       } catch (editErr) {
         console.warn(
-          '[animate] keyframe pre-composition failed, animating with original:',
+          "[animate] keyframe pre-composition failed, animating with original:",
           editErr instanceof Error ? editErr.message : editErr,
         );
       }
@@ -3063,26 +3161,42 @@ export const animateSceneAction = authActionClient
     //    Each adapter is responsible for translating its inputs into the
     //    shape its provider expects (e.g. data URL → HTTPS upload for
     //    Seedance / BytePlus ARK). The orchestrator stays provider-agnostic.
+    const animateInput = {
+      imageUrl: keyframeUrl,
+      endImageUrl: scene.end_image_url ?? undefined,
+      referenceImageUrls: castRefsForProvider,
+      references: labelledRefsForProvider,
+      motionPrompt,
+      durationSeconds: parsedInput.durationSeconds ?? 5,
+      aspectRatio: parsedInput.aspectRatio ?? "9:16",
+      resolution: parsedInput.resolution,
+    } as const;
+
     let result;
     try {
-      result = await provider.animate({
-        imageUrl: keyframeUrl,
-        endImageUrl: scene.end_image_url ?? undefined,
-        referenceImageUrls: castRefsForProvider,
-        references: labelledRefsForProvider,
-        motionPrompt,
-        durationSeconds: parsedInput.durationSeconds ?? 5,
-        aspectRatio: parsedInput.aspectRatio ?? '9:16',
-        resolution: parsedInput.resolution,
-      });
+      result = await provider.animate(animateInput);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+      const msg = err instanceof Error ? err.message : "Erreur inconnue";
       await updateSceneVideo(supabase, parsedInput.sceneId, {
-        video_status: 'error',
+        video_status: "error",
         video_error: msg,
       });
       throw new Error(msg);
     }
+
+    logVideoGeneration({
+      sceneId: parsedInput.sceneId,
+      provider: provider.id,
+      durationSeconds: parsedInput.durationSeconds ?? 5,
+      aspectRatio: parsedInput.aspectRatio ?? "9:16",
+      characters,
+      omniPromptFr: omniPromptForVideoFr,
+      omniPromptEn: omniPromptForVideo,
+      motionPrompt,
+      estimatedTokens: tokens,
+      animateInput,
+      result,
+    }).catch((e) => console.error("[video-log]", e));
 
     // 5. Persist whatever state the provider returned. Most async providers
     //    return queued+jobId here; the UI then polls.
@@ -3113,7 +3227,7 @@ export const animateEpisodeAction = authActionClient
     z.object({
       episodeId: z.string().uuid(),
       durationSeconds: z.number().int().min(3).max(15).optional(),
-      aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
+      aspectRatio: z.enum(["9:16", "16:9", "1:1"]).optional(),
       provider: z.string().optional(),
     }),
   )
@@ -3121,47 +3235,48 @@ export const animateEpisodeAction = authActionClient
     const supabase = await createSupabaseClient();
 
     const { data: episodeRow, error: epErr } = await supabase
-      .from('episodes')
-      .select('series_id')
-      .eq('id', parsedInput.episodeId)
+      .from("episodes")
+      .select("series_id")
+      .eq("id", parsedInput.episodeId)
       .maybeSingle();
     if (epErr) throw new Error(epErr.message);
-    if (!episodeRow) throw new Error('Épisode introuvable.');
+    if (!episodeRow) throw new Error("Épisode introuvable.");
     const projectId = episodeRow.series_id as string;
 
     const { data: sceneRows, error: scenesErr } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: cols pending sync
       .select(
-        'id, action, dialogue, action_plan, start_image_url, end_image_url, video_status, series_id, created_at, opening_beat_seconds, closing_beat_seconds' as any,
+        "id, action, dialogue, action_plan, start_image_url, end_image_url, video_status, series_id, created_at, opening_beat_seconds, closing_beat_seconds, video_language" as any,
       )
-      .eq('episode_id', parsedInput.episodeId)
-      .order('created_at', { ascending: true });
+      .eq("episode_id", parsedInput.episodeId)
+      .order("created_at", { ascending: true });
     if (scenesErr) throw new Error(scenesErr.message);
 
     // Project cast + style — shared by every scene in the episode, loaded
     // once so each Kling submit can reuse the same omni compilation context.
     const { data: charsRows } = await supabase
-      .from('characters')
+      .from("characters")
       // biome-ignore lint/suspicious/noExplicitAny: image_url
-      .select('id, name, description, image_url' as any)
-      .eq('series_id', projectId);
+      .select("id, name, description, image_url, visual_descriptor" as any)
+      .eq("series_id", projectId);
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     const characters = ((charsRows ?? []) as any[]).map((c) => ({
       id: c.id,
       name: c.name,
-      description: c.description ?? '',
+      description: c.description ?? "",
       imageUrl: c.image_url ?? null,
+      visualDescriptor: c.visual_descriptor ?? null,
     }));
     const { data: seriesRow } = await supabase
-      .from('series')
+      .from("series")
       // biome-ignore lint/suspicious/noExplicitAny: style col
-      .select('style' as any)
-      .eq('id', projectId)
+      .select("style" as any)
+      .eq("id", projectId)
       .maybeSingle();
     const style =
       // biome-ignore lint/suspicious/noExplicitAny: untyped row
-      stylePresetById((seriesRow as any)?.style ?? 'natural') ?? null;
+      stylePresetById((seriesRow as any)?.style ?? "natural") ?? null;
 
     // biome-ignore lint/suspicious/noExplicitAny: untyped rows
     const scenes = ((sceneRows ?? []) as any[]).filter((s) => {
@@ -3170,8 +3285,9 @@ export const animateEpisodeAction = authActionClient
       if (!s.start_image_url) return false;
       // Skip scenes already in flight or done. The user can re-animate one
       // by one if they want a different result.
-      if (s.video_status === 'queued' || s.video_status === 'processing') return false;
-      if (s.video_status === 'ready') return false;
+      if (s.video_status === "queued" || s.video_status === "processing")
+        return false;
+      if (s.video_status === "ready") return false;
       return true;
     });
 
@@ -3181,127 +3297,173 @@ export const animateEpisodeAction = authActionClient
     const provider = getVideoProvider(
       parsedInput.provider as VideoProviderId | undefined,
     );
-    const aspectRatio = parsedInput.aspectRatio ?? '9:16';
+    const aspectRatio = parsedInput.aspectRatio ?? "9:16";
     const duration = parsedInput.durationSeconds ?? 10;
 
-    // Single Gemini client reused across the whole episode so we don't
-    // re-auth on every translation call.
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
     const translator = new GoogleGenAI({ apiKey });
 
-    const queue = [...scenes];
-    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
-      while (queue.length > 0) {
-        const scene = queue.shift();
-        if (!scene) break;
-        try {
-          const omni = compileSceneToOmni({
-            action: String(scene.action ?? ''),
-            actionPlan: String(scene.action_plan ?? ''),
-            dialogue: String(scene.dialogue ?? ''),
-            characters,
-            style,
-          });
-          const dialogueRawFr = String(scene.dialogue ?? '').trim();
-          // Denormalise on FR text BEFORE translation (cf. animateSceneAction
-          // — same reasoning : the translator drops Markdown headers and
-          // sometimes annotates tokens with names, both of which break the
-          // post-translation pass).
-          const omniPromptForVideoFr = provider.capabilities.supportsOmniGrammar
-            ? omni.prompt
-            : denormalizeOmniForVideo(omni.prompt, omni.slots);
-          const [omniPromptForVideo, dialogueEn] = await Promise.all([
-            translateToEnglish(translator, omniPromptForVideoFr),
-            dialogueRawFr
-              ? translateToEnglish(translator, dialogueRawFr)
-              : Promise.resolve(''),
-          ]);
-          const { buildDialogueTimeline, renderTimelinePrompt } = await import(
-            '@/app/(app-pages)/projects/_domain/dialogue-timeline'
-          );
-          const openingBeat = Number(scene.opening_beat_seconds ?? 0) || 0;
-          const closingBeat = Number(scene.closing_beat_seconds ?? 0) || 0;
-          const motionParts: string[] = [omniPromptForVideo];
+    // Pre-translate all character visual descriptors for the entire episode
+    const descriptorsToTranslate = characters
+      .filter((c) => c.visualDescriptor)
+      .map((c) => c.visualDescriptor as string);
 
-          // Same cast-lock clause as in animateSceneAction — keeps Kling /
-          // Grok from inventing strangers when animating each scene.
-          const castNames = (omni.slots ?? [])
-            .filter((s) => s.kind === 'element')
-            .map((s) => s.label);
-          if (castNames.length > 0) {
-            motionParts.push(
-              '',
-              `Cast lock: the people in this video are ONLY ${castNames.join(', ')} — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.`,
-            );
+    if (descriptorsToTranslate.length > 0) {
+      const translationCache = new Map<string, string>();
+      const translated = await Promise.all(
+        descriptorsToTranslate.map(async (d) => {
+          if (translationCache.has(d)) return translationCache.get(d)!;
+          try {
+            const t = await translateToEnglish(translator, d);
+            translationCache.set(d, t);
+            return t;
+          } catch (e) {
+            console.warn("Bulk: translation failed for visual descriptor:", e);
+            return d; // Fallback
           }
+        }),
+      );
+      let idx = 0;
+      for (const char of characters) {
+        if (char.visualDescriptor) {
+          char.visualDescriptor = translated[idx++] || char.visualDescriptor;
+        }
+      }
+    }
 
-          if (dialogueEn) {
-            const timeline = buildDialogueTimeline(dialogueEn, duration, {
-              openingBeatSeconds: openingBeat,
-              closingBeatSeconds: closingBeat,
+    const queue = [...scenes];
+    const workers = Array.from(
+      { length: Math.min(2, queue.length) },
+      async () => {
+        while (queue.length > 0) {
+          const scene = queue.shift();
+          if (!scene) break;
+          try {
+            const omni = compileSceneToOmni({
+              action: String(scene.action ?? ""),
+              actionPlan: String(scene.action_plan ?? ""),
+              dialogue: String(scene.dialogue ?? ""),
+              characters,
+              style,
             });
-            if (timeline) {
-              motionParts.push('', renderTimelinePrompt(timeline));
+            const dialogueRawFr = String(scene.dialogue ?? "").trim();
+            // Denormalise on FR text BEFORE translation (cf. animateSceneAction
+            // — same reasoning : the translator drops Markdown headers and
+            // sometimes annotates tokens with names, both of which break the
+            // post-translation pass).
+            const omniPromptForVideoFr = provider.capabilities
+              .supportsOmniGrammar
+              ? omni.prompt
+              : denormalizeOmniForVideo(omni.prompt, omni.slots);
+            const videoLanguage = scene.video_language ?? "en";
+
+            const [omniPromptForVideo, dialogueEn] = await Promise.all([
+              translateToEnglish(translator, omniPromptForVideoFr),
+              dialogueRawFr && videoLanguage === "en"
+                ? translateToEnglish(translator, dialogueRawFr)
+                : Promise.resolve(dialogueRawFr),
+            ]);
+            const { buildDialogueTimeline, renderTimelinePrompt } =
+              await import("@/app/(app-pages)/projects/_domain/dialogue-timeline");
+            const openingBeat = Number(scene.opening_beat_seconds ?? 0) || 0;
+            const closingBeat = Number(scene.closing_beat_seconds ?? 0) || 0;
+            const motionParts: string[] = [omniPromptForVideo];
+
+            // Same cast-lock clause as in animateSceneAction — keeps Kling /
+            // Grok from inventing strangers when animating each scene.
+            const castNames = (omni.slots ?? [])
+              .filter((s) => s.kind === "element")
+              .map((s) => s.label);
+
+            if (castNames.length > 0) {
               motionParts.push(
-                '',
-                'Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.',
+                "",
+                `Cast lock: the people in this video are ONLY ${castNames.join(", ")} — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.`,
+              );
+            }
+
+            if (dialogueEn) {
+              const timeline = buildDialogueTimeline(dialogueEn, duration, {
+                openingBeatSeconds: openingBeat,
+                closingBeatSeconds: closingBeat,
+              });
+              if (timeline) {
+                motionParts.push("", renderTimelinePrompt(timeline));
+                motionParts.push(
+                  "",
+                  "Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.",
+                );
+              } else {
+                motionParts.push(
+                  "",
+                  "Audio: ambient soundscape matching the scene mood.",
+                );
+              }
+            } else if (openingBeat > 0 || closingBeat > 0) {
+              motionParts.push(
+                "",
+                `Pacing: hold ${openingBeat}s of silence at the start and ${closingBeat}s of silence at the end. Ambient soundscape only, no speech.`,
               );
             } else {
               motionParts.push(
-                '',
-                'Audio: ambient soundscape matching the scene mood.',
+                "",
+                "Audio: ambient soundscape matching the scene mood.",
               );
             }
-          } else if (openingBeat > 0 || closingBeat > 0) {
-            motionParts.push(
-              '',
-              `Pacing: hold ${openingBeat}s of silence at the start and ${closingBeat}s of silence at the end. Ambient soundscape only, no speech.`,
-            );
-          } else {
-            motionParts.push(
-              '',
-              'Audio: ambient soundscape matching the scene mood.',
-            );
+            const motionPrompt = motionParts.join("\n");
+            const tokens = estimateTokenCount(motionPrompt);
+            if (tokens > 500) {
+              console.warn(
+                `⚠️  Bulk: Kling prompt > 500 tokens (${tokens}) for scene ${scene.id}.`,
+              );
+            }
+            await updateSceneVideo(supabase, scene.id, {
+              video_status: "queued",
+              video_provider: parsedInput.provider ?? null,
+              video_error: null,
+              video_duration_seconds: duration,
+            });
+            const result = await provider.animate({
+              imageUrl: scene.start_image_url,
+              endImageUrl: scene.end_image_url ?? undefined,
+              references: (omni.slots ?? [])
+                .filter((s) => s.kind === "element")
+                .map((s) => {
+                  const char = characters.find((c) => c.id === s.refId);
+                  return char
+                    ? {
+                        url: char.imageUrl as string,
+                        label: char.name,
+                        kind: "character" as const,
+                        visualDescriptor: char.visualDescriptor ?? undefined,
+                      }
+                    : null;
+                })
+                .filter((r): r is NonNullable<typeof r> => Boolean(r && r.url)),
+              motionPrompt,
+              durationSeconds: duration,
+              aspectRatio,
+            });
+            await updateSceneVideo(supabase, scene.id, {
+              video_status: result.status,
+              video_provider: result.provider,
+              video_job_id: result.jobId ?? null,
+              video_url: result.videoUrl ?? null,
+              video_error: result.error ?? null,
+            });
+            queued.push({ sceneId: scene.id, jobId: result.jobId ?? null });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Erreur inconnue";
+            await updateSceneVideo(supabase, scene.id, {
+              video_status: "error",
+              video_error: msg,
+            });
+            errors.push({ sceneId: scene.id, message: msg });
           }
-          const motionPrompt = motionParts.join('\n');
-          const tokens = estimateTokenCount(motionPrompt);
-          if (tokens > 500) {
-            console.warn(
-              `⚠️  Bulk: Kling prompt > 500 tokens (${tokens}) for scene ${scene.id}.`,
-            );
-          }
-          await updateSceneVideo(supabase, scene.id, {
-            video_status: 'queued',
-            video_provider: parsedInput.provider ?? null,
-            video_error: null,
-            video_duration_seconds: duration,
-          });
-          const result = await provider.animate({
-            imageUrl: scene.start_image_url,
-            endImageUrl: scene.end_image_url ?? undefined,
-            motionPrompt,
-            durationSeconds: duration,
-            aspectRatio,
-          });
-          await updateSceneVideo(supabase, scene.id, {
-            video_status: result.status,
-            video_provider: result.provider,
-            video_job_id: result.jobId ?? null,
-            video_url: result.videoUrl ?? null,
-            video_error: result.error ?? null,
-          });
-          queued.push({ sceneId: scene.id, jobId: result.jobId ?? null });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Erreur inconnue';
-          await updateSceneVideo(supabase, scene.id, {
-            video_status: 'error',
-            video_error: msg,
-          });
-          errors.push({ sceneId: scene.id, message: msg });
         }
-      }
-    });
+      },
+    );
     await Promise.all(workers);
 
     revalidatePath(`/projects/${projectId}`);
@@ -3317,29 +3479,30 @@ export const pollSceneVideoAction = authActionClient
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
     const { data, error } = await supabase
-      .from('scenes')
+      .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: video cols
       .select(
-        'video_provider, video_job_id, video_status, video_url, series_id' as any,
+        "video_provider, video_job_id, video_status, video_url, video_error, series_id" as any,
       )
-      .eq('id', parsedInput.sceneId)
+      .eq("id", parsedInput.sceneId)
       .maybeSingle();
     if (error) throw new Error(error.message);
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const r = data as any;
-    if (!r) throw new Error('Scène introuvable.');
+    if (!r) throw new Error("Scène introuvable.");
 
     // Already settled — no provider call needed.
     if (
-      r.video_status === 'ready' ||
-      r.video_status === 'error' ||
-      r.video_status === 'idle'
+      r.video_status === "ready" ||
+      r.video_status === "error" ||
+      r.video_status === "idle"
     ) {
       return {
-        provider: r.video_provider ?? 'unknown',
+        provider: r.video_provider ?? "unknown",
         status: r.video_status as SceneVideoStatus,
         videoUrl: r.video_url ?? undefined,
         jobId: r.video_job_id ?? undefined,
+        error: r.video_error ?? undefined,
       };
     }
 
@@ -3352,17 +3515,18 @@ export const pollSceneVideoAction = authActionClient
         status: r.video_status as SceneVideoStatus,
         videoUrl: r.video_url ?? undefined,
         jobId: r.video_job_id ?? undefined,
+        error: r.video_error ?? undefined,
       };
     }
 
     let result;
     try {
-      if (!r.video_job_id) throw new Error('Aucun job_id à interroger.');
+      if (!r.video_job_id) throw new Error("Aucun job_id à interroger.");
       result = await provider.getStatus(r.video_job_id);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Polling échoué';
+      const msg = err instanceof Error ? err.message : "Polling échoué";
       await updateSceneVideo(supabase, parsedInput.sceneId, {
-        video_status: 'error',
+        video_status: "error",
         video_error: msg,
       });
       throw new Error(msg);
@@ -3384,10 +3548,10 @@ async function updateSceneVideo(
   patch: Record<string, any>,
 ): Promise<void> {
   const { error } = await supabase
-    .from('scenes')
+    .from("scenes")
     // biome-ignore lint/suspicious/noExplicitAny: column types
     .update(patch as any)
-    .eq('id', sceneId);
+    .eq("id", sceneId);
   if (error) throw new Error(`scenes video update: ${error.message}`);
 }
 
@@ -3400,7 +3564,7 @@ export const generateDialogueAction = authActionClient
     z.object({
       action: z.string().min(1),
       characters: z.array(
-        z.object({ name: z.string(), description: z.string().default('') }),
+        z.object({ name: z.string(), description: z.string().default("") }),
       ),
       styleId: z.string(),
       sceneTitle: z.string().optional(),
@@ -3408,7 +3572,7 @@ export const generateDialogueAction = authActionClient
   )
   .action(async ({ parsedInput }) => {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
 
     const style = stylePresetById(parsedInput.styleId);
     const ai = new GoogleGenAI({ apiKey });
@@ -3419,66 +3583,68 @@ export const generateDialogueAction = authActionClient
           ? `  • ${c.name} — ${c.description}`
           : `  • ${c.name}`,
       )
-      .join('\n');
+      .join("\n");
 
     const systemInstruction = [
-      'Tu es scénariste pour des mini-séries TikTok verticales (9:16).',
-      'Tu reçois l\'action visuelle d\'une scène + le cast + un style. Tu écris UNIQUEMENT les dialogues.',
-      '',
-      '=== Règle de fidélité ===',
-      '  • Tu colles à l\'action fournie : les répliques accompagnent ce qui est décrit, sans ajouter d\'événements.',
-      '  • Tu utilises EXCLUSIVEMENT les personnages du cast ci-dessous. Si un personnage n\'est pas listé, ne le fais pas parler.',
-      '  • Tu ne décris pas l\'action (pas de didascalies). Juste les répliques.',
-      '  • Si un moment de l\'action est silencieux, ne force pas de dialogue.',
-      '',
-      'Cast disponible :',
-      cast || '  (aucun — réponds avec un dialogue vide)',
-      '',
-      style && style.id !== 'natural'
+      "Tu es scénariste pour des mini-séries TikTok verticales (9:16).",
+      "Tu reçois l'action visuelle d'une scène + le cast + un style. Tu écris UNIQUEMENT les dialogues.",
+      "",
+      "=== Règle de fidélité ===",
+      "  • Tu colles à l'action fournie : les répliques accompagnent ce qui est décrit, sans ajouter d'événements.",
+      "  • Tu utilises EXCLUSIVEMENT les personnages du cast ci-dessous. Si un personnage n'est pas listé, ne le fais pas parler.",
+      "  • Tu ne décris pas l'action (pas de didascalies). Juste les répliques.",
+      "  • Si un moment de l'action est silencieux, ne force pas de dialogue.",
+      "",
+      "Cast disponible :",
+      cast || "  (aucun — réponds avec un dialogue vide)",
+      "",
+      style && style.id !== "natural"
         ? `Style à respecter dans le ton et le rythme :\n${style.prompt}`
-        : 'Pas de style imposé : ton naturel, conversationnel.',
-      '',
-      '=== Format ===',
+        : "Pas de style imposé : ton naturel, conversationnel.",
+      "",
+      "=== Format ===",
       '  • Une réplique par ligne, format strict : "Nom — réplique" (avec un tiret cadratin —).',
-      '  • Maximum 8 répliques au total, sauf si l\'action est dense.',
-      '  • Pas de balises, pas de numérotation, pas de description scénique.',
-      '',
+      "  • Maximum 8 répliques au total, sauf si l'action est dense.",
+      "  • Pas de balises, pas de numérotation, pas de description scénique.",
+      "",
       'Retourne un objet JSON avec un seul champ "dialogue" contenant le bloc texte des répliques (lignes séparées par \\n).',
-    ].join('\n');
+    ].join("\n");
 
     const userMessage = [
-      parsedInput.sceneTitle ? `Titre de la scène : ${parsedInput.sceneTitle}` : '',
-      '',
-      'Action visuelle :',
+      parsedInput.sceneTitle
+        ? `Titre de la scène : ${parsedInput.sceneTitle}`
+        : "",
+      "",
+      "Action visuelle :",
       parsedInput.action,
     ]
       .filter(Boolean)
-      .join('\n');
+      .join("\n");
 
     try {
       const response = await ai.models.generateContent({
         model: MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        contents: [{ role: "user", parts: [{ text: userMessage }] }],
         config: {
           systemInstruction,
           temperature: 0.4,
-          responseMimeType: 'application/json',
+          responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
             properties: {
               dialogue: { type: Type.STRING },
             },
-            required: ['dialogue'],
+            required: ["dialogue"],
           },
         },
       });
       const text = response.text;
-      if (!text) throw new Error('Réponse vide.');
+      if (!text) throw new Error("Réponse vide.");
       const parsed = JSON.parse(text) as { dialogue: string };
       return parsed;
     } catch (err) {
       throw new Error(
-        `Génération du dialogue échouée : ${err instanceof Error ? err.message : 'erreur'}`,
+        `Génération du dialogue échouée : ${err instanceof Error ? err.message : "erreur"}`,
       );
     }
   });
@@ -3488,8 +3654,22 @@ export const generateDialogueAction = authActionClient
 // ---------------------------------------------------------------------------
 
 const SHOT_TAG_IDS = [
-  'TGP', 'GP', 'PR', 'PM', 'PA', 'PL', 'TPL',
-  '2P', 'OTS', 'POV', 'CP', 'PG', 'INC', 'INS', 'AER', 'TRV',
+  "TGP",
+  "GP",
+  "PR",
+  "PM",
+  "PA",
+  "PL",
+  "TPL",
+  "2P",
+  "OTS",
+  "POV",
+  "CP",
+  "PG",
+  "INC",
+  "INS",
+  "AER",
+  "TRV",
 ] as const;
 
 export const sequenceSceneAction = authActionClient
@@ -3503,29 +3683,29 @@ export const sequenceSceneAction = authActionClient
   )
   .action(async ({ parsedInput }) => {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
+    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
 
     const ai = new GoogleGenAI({ apiKey });
 
     const systemInstruction = buildDirectorSystemInstruction(parsedInput.cast);
     const userMessage = [
-      'Action :',
-      parsedInput.action || '(vide)',
-      '',
-      'Dialogue :',
-      parsedInput.dialogue || '(vide)',
-      '',
-      `Cast disponible : ${parsedInput.cast.join(', ') || '(aucun)'}`,
-    ].join('\n');
+      "Action :",
+      parsedInput.action || "(vide)",
+      "",
+      "Dialogue :",
+      parsedInput.dialogue || "(vide)",
+      "",
+      `Cast disponible : ${parsedInput.cast.join(", ") || "(aucun)"}`,
+    ].join("\n");
 
     try {
       const response = await ai.models.generateContent({
         model: MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        contents: [{ role: "user", parts: [{ text: userMessage }] }],
         config: {
           systemInstruction,
           temperature: 0.2,
-          responseMimeType: 'application/json',
+          responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -3545,16 +3725,16 @@ export const sequenceSceneAction = authActionClient
                       items: { type: Type.STRING },
                     },
                   },
-                  required: ['action', 'dialogue', 'shotPlan', 'subjects'],
+                  required: ["action", "dialogue", "shotPlan", "subjects"],
                 },
               },
             },
-            required: ['beats'],
+            required: ["beats"],
           },
         },
       });
       const text = response.text;
-      if (!text) throw new Error('Réponse vide.');
+      if (!text) throw new Error("Réponse vide.");
       const parsed = JSON.parse(text) as {
         beats: Array<{
           action: string;
@@ -3566,40 +3746,40 @@ export const sequenceSceneAction = authActionClient
       return parsed;
     } catch (err) {
       throw new Error(
-        `Séquencage échoué : ${err instanceof Error ? err.message : 'erreur'}`,
+        `Séquencage échoué : ${err instanceof Error ? err.message : "erreur"}`,
       );
     }
   });
 
 function buildDirectorSystemInstruction(cast: string[]): string {
   return [
-    'Tu es RÉALISATEUR / chef opérateur expérimenté.',
-    'Tu reçois l\'action et le dialogue d\'une scène. Tu produis une SHOT LIST cinématographique : un découpage en plans, chacun avec son cadre choisi selon les conventions classiques du cinéma.',
-    '',
-    '=== Règles de réalisation à appliquer ===',
-    '  • Début de scène : un plan large (PL ou TPL) pour situer le décor et les personnages.',
-    '  • Personnage parle : alterner entre OTS (sur l\'épaule de l\'auditeur) et PR/GP (sur le speaker). Évite de garder le même cadre sur 2 répliques consécutives.',
-    '  • Réaction émotionnelle, regard appuyé : GP (gros plan) ou TGP (très gros plan).',
-    '  • Action physique (entrée, geste) : PM ou PL pour montrer le corps en mouvement.',
-    '  • Détail à montrer (objet, main, regard) : INS (insert) ou TGP.',
-    '  • Tension, déséquilibre : INC (plan incliné) ou CP (contre-plongée).',
-    '  • Domination / vulnérabilité : CP pour dominant, PG pour vulnérable.',
-    '  • POV : seulement quand on doit voir littéralement ce que voit le personnage.',
-    '  • Variation : ne mets pas le même plan sur 3 beats d\'affilée — on change de cadre pour garder le rythme.',
-    '',
-    '=== Règle de fidélité ===',
-    '  • N\'invente pas de répliques absentes. Reprends le dialogue mot pour mot.',
-    '  • N\'invente pas d\'action absente. Reformule éventuellement, mais sans ajouter d\'événement.',
+    "Tu es RÉALISATEUR / chef opérateur expérimenté.",
+    "Tu reçois l'action et le dialogue d'une scène. Tu produis une SHOT LIST cinématographique : un découpage en plans, chacun avec son cadre choisi selon les conventions classiques du cinéma.",
+    "",
+    "=== Règles de réalisation à appliquer ===",
+    "  • Début de scène : un plan large (PL ou TPL) pour situer le décor et les personnages.",
+    "  • Personnage parle : alterner entre OTS (sur l'épaule de l'auditeur) et PR/GP (sur le speaker). Évite de garder le même cadre sur 2 répliques consécutives.",
+    "  • Réaction émotionnelle, regard appuyé : GP (gros plan) ou TGP (très gros plan).",
+    "  • Action physique (entrée, geste) : PM ou PL pour montrer le corps en mouvement.",
+    "  • Détail à montrer (objet, main, regard) : INS (insert) ou TGP.",
+    "  • Tension, déséquilibre : INC (plan incliné) ou CP (contre-plongée).",
+    "  • Domination / vulnérabilité : CP pour dominant, PG pour vulnérable.",
+    "  • POV : seulement quand on doit voir littéralement ce que voit le personnage.",
+    "  • Variation : ne mets pas le même plan sur 3 beats d'affilée — on change de cadre pour garder le rythme.",
+    "",
+    "=== Règle de fidélité ===",
+    "  • N'invente pas de répliques absentes. Reprends le dialogue mot pour mot.",
+    "  • N'invente pas d'action absente. Reformule éventuellement, mais sans ajouter d'événement.",
     '  • Si une action n\'a pas de dialogue, mets dialogue: "".',
-    '  • Garde l\'ordre chronologique.',
-    '',
-    '=== Format de sortie ===',
+    "  • Garde l'ordre chronologique.",
+    "",
+    "=== Format de sortie ===",
     'Tu retournes un tableau "beats". Chaque beat = un plan filmé. Champs :',
-    '  • action : ce que la caméra cadre à ce moment (1 phrase).',
+    "  • action : ce que la caméra cadre à ce moment (1 phrase).",
     '  • dialogue : la réplique exacte prononcée pendant ce plan, ou "" si silence.',
-    '  • shotPlan : un des codes suivants — TGP, GP, PR, PM, PA, PL, TPL, 2P, OTS, POV, CP, PG, INC, INS, AER, TRV.',
-    `  • subjects : les noms des personnages dans le cadre, choisis UNIQUEMENT parmi ce cast : [${cast.join(', ') || 'aucun'}]. Tableau vide si plan d\'insert d\'objet.`,
-    '',
-    'Vise 4 à 10 beats selon la densité de la scène. Réponds UNIQUEMENT avec le JSON.',
-  ].join('\n');
+    "  • shotPlan : un des codes suivants — TGP, GP, PR, PM, PA, PL, TPL, 2P, OTS, POV, CP, PG, INC, INS, AER, TRV.",
+    `  • subjects : les noms des personnages dans le cadre, choisis UNIQUEMENT parmi ce cast : [${cast.join(", ") || "aucun"}]. Tableau vide si plan d\'insert d\'objet.`,
+    "",
+    "Vise 4 à 10 beats selon la densité de la scène. Réponds UNIQUEMENT avec le JSON.",
+  ].join("\n");
 }

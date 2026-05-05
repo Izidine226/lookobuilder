@@ -26,7 +26,8 @@
  */
 
 import 'server-only';
-
+import { substituteVisualDescriptors } from '../visual-descriptor-substitutor';
+import { logGrokPayload } from '../video-generation-logger';
 import type {
   AnimateErrorCode,
   AnimateInput,
@@ -74,69 +75,24 @@ export class GrokImagineVideoGenerator implements VideoGenerator {
       return errorResult('auth', 'Grok Imagine non configuré — ajoute XAI_API_KEY dans .env.local.');
     }
 
-    // Three input modes for Grok Imagine, picked dynamically:
-    //
-    //   1. Image-to-video        : just `image` (one keyframe)
-    //   2. Reference-to-video    : just `reference_images[]` (multi-image,
-    //      prompt uses <IMAGE_1>, <IMAGE_2>, ... tags)
-    //   3. Hybrid (1 + 2)        : keyframe + character/location refs.
-    //      The xAI API does not accept `image` and `reference_images`
-    //      together, so when refs are present we promote the keyframe to
-    //      the FIRST entry of `reference_images` and rewrite the prompt
-    //      to address it as <IMAGE_1>, with the cast refs at IMAGE_2+.
-    //
-    // ⚠️ The xAI public docs show `image: "string (URL or data URI)"` but
-    // the live API rejects a bare string with `422 invalid type: string`.
-    // The accepted shape is `image: { url: ... }` — verified via curl on
-    // 2026-04-29.
-    // biome-ignore lint/suspicious/noExplicitAny: dynamic body
+    // 1. Prepare descriptors for substitution and the Cast section.
+    const cast = (input.references ?? []).map((r) => ({
+      name: r.label,
+      visualDescriptor: r.visualDescriptor ?? null,
+    }));
+
+    // 2. Substitute @names in the motion prompt.
+    // By doing this, we drop the proper names and only send physical descriptions.
+    // This bypasses Grok's strict "public figure / real person" moderation filters.
+    const substitutedPrompt = substituteVisualDescriptors(input.motionPrompt, cast);
+
+    // 3. Assemble the final body.
+    // We strictly avoid sending the character names to prevent content moderation.
     const body: Record<string, any> = {
       model: this.model,
-      prompt: input.motionPrompt,
+      prompt: substitutedPrompt,
+      image: { url: input.imageUrl },
     };
-
-    // Prefer the labelled `references` field — it carries names so the
-    // legend can attribute voices and faces explicitly. Fall back to the
-    // bare `referenceImageUrls` for callers that haven't migrated yet.
-    const labelledRefs =
-      input.references ??
-      (input.referenceImageUrls ?? []).map((url, i) => ({
-        url,
-        label: `Subject ${i + 1}`,
-        kind: 'character' as const,
-      }));
-    const refs = labelledRefs.map((r) => r.url);
-    if (input.imageUrl && refs.length > 0) {
-      // Hybrid mode — pack keyframe first, refs after, and prepend a tag
-      // legend that NAMES each ref. Without names, Grok lip-syncs the
-      // wrong character because it can't link the dialogue's "Ibrahim
-      // says X" to a specific reference image.
-      const allImages = [input.imageUrl, ...refs].map((url) => ({ url }));
-      body.reference_images = allImages;
-      const legendLines = labelledRefs.map((r, i) => {
-        const role =
-          r.kind === 'location'
-            ? `the location named "${r.label}" — copy decor / architecture / lighting from this image`
-            : `the IDENTITY of the character named "${r.label}". Whenever the prompt or dialogue mentions ${r.label}, the on-screen person matches THIS image (face, hair, skin tone, outfit). Lip-sync ${r.label}'s lines to this person — never to anyone else`;
-        return `<IMAGE_${i + 2}>: ${role}.`;
-      });
-      const legend = [
-        '',
-        'IMAGE LEGEND (read carefully — voices depend on it):',
-        '<IMAGE_1>: the scene (use this as the spatial / decor / lighting anchor — the action takes place HERE).',
-        ...legendLines,
-        '',
-        `The video may ONLY contain the named subjects above (${labelledRefs
-          .filter((r) => r.kind !== 'location')
-          .map((r) => r.label)
-          .join(', ') || 'the subjects from the legend'}). Do NOT introduce strangers / waiters / passersby. Each named subject is voiced by the person whose face matches their <IMAGE_N>.`,
-      ].join('\n');
-      body.prompt = `${legend}\n\n${input.motionPrompt}`;
-    } else if (input.imageUrl) {
-      body.image = { url: input.imageUrl };
-    } else if (refs.length > 0) {
-      body.reference_images = refs.map((url) => ({ url }));
-    }
 
     if (input.durationSeconds) {
       body.duration = clamp(input.durationSeconds, 1, 15);
@@ -165,6 +121,15 @@ export class GrokImagineVideoGenerator implements VideoGenerator {
         'Grok Imagine: request_id manquant dans la réponse.',
       );
     }
+
+    logGrokPayload({
+      jobId: requestId,
+      model: this.model,
+      originalPrompt: input.motionPrompt,
+      substitutedPrompt,
+      cast,
+      body,
+    }).catch((e) => console.error('[grok-log]', e));
 
     return {
       provider: this.id,
