@@ -35,6 +35,7 @@ import type {
   SceneKeyframeReference,
 } from "@/app/(app-pages)/projects/_domain/scene-image-generator";
 import { stylePresetById } from "@/app/(app-pages)/projects/_domain/style-presets";
+import { logVideoGeneration } from "@/app/(app-pages)/storyboards/_domain/video-generation-logger";
 
 const MODEL = "gemini-2.5-flash";
 /** Heavier model reserved for tasks where Flash is too lazy to follow
@@ -3016,17 +3017,11 @@ export const animateSceneAction = authActionClient
     const motionPrompt = motionParts.join("\n");
 
     const tokens = estimateTokenCount(motionPrompt);
-    console.log("\n=== [animateSceneAction] OMNI (EN, denormalised) ===");
-    console.log(omniPromptForVideo);
-    console.log("\n=== [animateSceneAction] KLING MOTION PROMPT ===");
-    console.log(motionPrompt);
-    console.log(`— estimated tokens: ${tokens}`);
     if (tokens > 500) {
       console.warn(
         `⚠️  Kling prompt > 500 tokens (${tokens}). Best-practice ceiling exceeded — Kling may drop tail content.`,
       );
     }
-    console.log("=== [animateSceneAction] END ===\n");
 
     // 3. Mark scene as queued before the call. We persist the picked
     //    duration so the SRT/VTT subtitle generator can rebuild the
@@ -3166,18 +3161,20 @@ export const animateSceneAction = authActionClient
     //    Each adapter is responsible for translating its inputs into the
     //    shape its provider expects (e.g. data URL → HTTPS upload for
     //    Seedance / BytePlus ARK). The orchestrator stays provider-agnostic.
+    const animateInput = {
+      imageUrl: keyframeUrl,
+      endImageUrl: scene.end_image_url ?? undefined,
+      referenceImageUrls: castRefsForProvider,
+      references: labelledRefsForProvider,
+      motionPrompt,
+      durationSeconds: parsedInput.durationSeconds ?? 5,
+      aspectRatio: parsedInput.aspectRatio ?? "9:16",
+      resolution: parsedInput.resolution,
+    } as const;
+
     let result;
     try {
-      result = await provider.animate({
-        imageUrl: keyframeUrl,
-        endImageUrl: scene.end_image_url ?? undefined,
-        referenceImageUrls: castRefsForProvider,
-        references: labelledRefsForProvider,
-        motionPrompt,
-        durationSeconds: parsedInput.durationSeconds ?? 5,
-        aspectRatio: parsedInput.aspectRatio ?? "9:16",
-        resolution: parsedInput.resolution,
-      });
+      result = await provider.animate(animateInput);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Erreur inconnue";
       await updateSceneVideo(supabase, parsedInput.sceneId, {
@@ -3186,6 +3183,20 @@ export const animateSceneAction = authActionClient
       });
       throw new Error(msg);
     }
+
+    logVideoGeneration({
+      sceneId: parsedInput.sceneId,
+      provider: provider.id,
+      durationSeconds: parsedInput.durationSeconds ?? 5,
+      aspectRatio: parsedInput.aspectRatio ?? "9:16",
+      characters,
+      omniPromptFr: omniPromptForVideoFr,
+      omniPromptEn: omniPromptForVideo,
+      motionPrompt,
+      estimatedTokens: tokens,
+      animateInput,
+      result,
+    }).catch((e) => console.error("[video-log]", e));
 
     // 5. Persist whatever state the provider returned. Most async providers
     //    return queued+jobId here; the UI then polls.
@@ -3471,7 +3482,7 @@ export const pollSceneVideoAction = authActionClient
       .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: video cols
       .select(
-        "video_provider, video_job_id, video_status, video_url, series_id" as any,
+        "video_provider, video_job_id, video_status, video_url, video_error, series_id" as any,
       )
       .eq("id", parsedInput.sceneId)
       .maybeSingle();
@@ -3491,6 +3502,7 @@ export const pollSceneVideoAction = authActionClient
         status: r.video_status as SceneVideoStatus,
         videoUrl: r.video_url ?? undefined,
         jobId: r.video_job_id ?? undefined,
+        error: r.video_error ?? undefined,
       };
     }
 
@@ -3503,6 +3515,7 @@ export const pollSceneVideoAction = authActionClient
         status: r.video_status as SceneVideoStatus,
         videoUrl: r.video_url ?? undefined,
         jobId: r.video_job_id ?? undefined,
+        error: r.video_error ?? undefined,
       };
     }
 

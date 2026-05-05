@@ -458,6 +458,7 @@ export function SceneVideoPanel({
           status: res.data.status,
           url: res.data.videoUrl ?? prev.url,
           jobId: res.data.jobId ?? prev.jobId,
+          error: res.data.error ?? prev.error,
         }));
       }
     },
@@ -515,8 +516,11 @@ export function SceneVideoPanel({
           provider: res.data.provider ?? prev.provider,
           jobId: res.data.jobId ?? null,
           url: res.data.videoUrl ?? null,
+          error: res.data.error ?? null,
         }));
-        if (res.data.status === 'ready') {
+        if (res.data.status === 'error') {
+          toast.error(res.data.error ?? 'Erreur lors de la génération.');
+        } else if (res.data.status === 'ready') {
           toast.success('Vidéo prête');
         } else {
           toast.success(

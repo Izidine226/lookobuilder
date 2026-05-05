@@ -27,6 +27,7 @@
 
 import 'server-only';
 import { substituteVisualDescriptors } from '../visual-descriptor-substitutor';
+import { logGrokPayload } from '../video-generation-logger';
 import type {
   AnimateErrorCode,
   AnimateInput,
@@ -120,6 +121,15 @@ export class GrokImagineVideoGenerator implements VideoGenerator {
         'Grok Imagine: request_id manquant dans la réponse.',
       );
     }
+
+    logGrokPayload({
+      jobId: requestId,
+      model: this.model,
+      originalPrompt: input.motionPrompt,
+      substitutedPrompt,
+      cast,
+      body,
+    }).catch((e) => console.error('[grok-log]', e));
 
     return {
       provider: this.id,
