@@ -40,6 +40,12 @@ type LiteLlmSpendRow = {
 
 const LOOKO_KEY_PREFIX = "looko-";
 
+/** LiteLLM rejects ISO 8601; use 'YYYY-MM-DD HH:MM:SS' instead. */
+function formatLiteLlmDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
 function extractLookoUserId(row: LiteLlmSpendRow): string | null {
   const alias = row.metadata?.user_api_key_alias;
   if (!alias || !alias.startsWith(LOOKO_KEY_PREFIX)) return null;
@@ -105,13 +111,15 @@ export async function syncLiteLlmSpend(): Promise<SyncResult> {
     errors: 0,
   };
 
-  // Default window: last 24h. The LiteLLM /spend/logs endpoint expects
-  // explicit start/end. We narrow as soon as we have a checkpoint.
+  // Default window: last 24h. LiteLLM's /spend/logs is picky — it
+  // expects 'YYYY-MM-DD HH:MM:SS' (no ISO T/Z). Format manually.
   const checkpoint = await getCheckpoint();
-  const startDate = checkpoint
-    ? new Date(checkpoint).toISOString()
-    : new Date(Date.now() - 24 * 3600_000).toISOString();
-  const endDate = new Date(Date.now() + 60_000).toISOString(); // small future buffer
+  const startDate = formatLiteLlmDate(
+    checkpoint
+      ? new Date(checkpoint)
+      : new Date(Date.now() - 24 * 3600_000),
+  );
+  const endDate = formatLiteLlmDate(new Date(Date.now() + 60_000));
 
   const url = new URL(`${gateway}/spend/logs`);
   url.searchParams.set("start_date", startDate);
