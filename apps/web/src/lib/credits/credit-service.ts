@@ -312,5 +312,42 @@ export async function grantCredits(params: {
   if (error) throw new Error(`grantCredits: ${error.message}`);
 }
 
+const SIGNUP_GRANT_TAG = "signup_grant_v1";
+
+/**
+ * Idempotent first-time signup grant. Tagged via metadata so we can
+ * detect prior runs without changing the schema. Safe to call from the
+ * auth callback on every login — only the first call inserts a row.
+ *
+ * Returns `true` when a grant was inserted, `false` when the user
+ * already had one.
+ */
+export async function ensureSignupGrant(params: {
+  user_id: string;
+  credits: number;
+  reason?: string;
+}): Promise<boolean> {
+  const supabase = getSupabaseServiceClient();
+  const { data: existing, error: readErr } = await supabase
+    // biome-ignore lint/suspicious/noExplicitAny: ledger not yet in types
+    .from("credit_transactions" as any)
+    .select("id")
+    .eq("user_id", params.user_id)
+    .eq("kind", "grant")
+    .filter("metadata->>tag", "eq", SIGNUP_GRANT_TAG)
+    .limit(1)
+    .maybeSingle();
+  if (readErr) throw new Error(`ensureSignupGrant read: ${readErr.message}`);
+  if (existing) return false;
+
+  await grantCredits({
+    user_id: params.user_id,
+    credits: params.credits,
+    reason: params.reason ?? "Free tier — signup grant",
+    metadata: { tag: SIGNUP_GRANT_TAG },
+  });
+  return true;
+}
+
 // Re-export pricing helpers for convenience.
 export { creditsToUsd, usdToCredits };
