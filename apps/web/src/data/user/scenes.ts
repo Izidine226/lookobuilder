@@ -2995,7 +2995,7 @@ export const animateSceneAction = authActionClient
         motionParts.push("", renderTimelinePrompt(timeline));
         motionParts.push(
           "",
-          "Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.",
+          `Audio direction: clear ${videoLanguage === "fr" ? "French" : "English"} dialogue, lip-synced to the speaker active in the current window. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.`,
         );
       } else {
         motionParts.push(
@@ -3392,7 +3392,7 @@ export const animateEpisodeAction = authActionClient
                 motionParts.push("", renderTimelinePrompt(timeline));
                 motionParts.push(
                   "",
-                  "Audio direction: lip-synced dialogue. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.",
+                  `Audio direction: clear ${videoLanguage === "fr" ? "French" : "English"} dialogue, lip-synced to the speaker active in the current window. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.`,
                 );
               } else {
                 motionParts.push(
