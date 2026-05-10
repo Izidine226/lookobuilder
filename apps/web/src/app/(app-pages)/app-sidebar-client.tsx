@@ -12,7 +12,7 @@ import {
 import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from "@/components/ui/sidebar";
 import { signOutAction } from "@/data/auth/sign-out";
 import { User } from "@supabase/supabase-js";
-import { ChevronUp, Film, FolderKanban, Home, Lock, LogOut, Settings, Sparkles } from "lucide-react";
+import { ChevronUp, Film, FolderKanban, Home, Lock, LogOut, Settings, ShieldCheck, Sparkles } from "lucide-react";
 import { CreditBalanceBadge } from "./_components/CreditBalanceBadge";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -42,7 +42,13 @@ const navigationItems: { title: string; url: string; icon: React.ElementType }[]
 
 
 
-export function AppSidebarContent({ user }: { user: User }) {
+export function AppSidebarContent({
+  user,
+  isAdmin = false,
+}: {
+  user: User;
+  isAdmin?: boolean;
+}) {
   const pathname = usePathname();
   const [isPending, startTransition] = useTransition();
 
@@ -82,6 +88,26 @@ export function AppSidebarContent({ user }: { user: User }) {
         </SidebarMenu>
       </SidebarGroupContent>
     </SidebarGroup>
+    {isAdmin && (
+      <SidebarGroup>
+        <SidebarGroupLabel>Admin</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                isActive={pathname === '/admin/credits'}
+              >
+                <Link href="/admin/credits">
+                  <ShieldCheck />
+                  <span>Crédits (admin)</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    )}
   </SidebarContent>
     <SidebarFooter>
       <div className="px-2 pb-2">
