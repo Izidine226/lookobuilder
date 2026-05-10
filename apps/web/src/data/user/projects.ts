@@ -805,7 +805,21 @@ export const describeCharacterAction = authActionClient
     const { GeminiCharacterDescriber } = await import(
       '../../app/(app-pages)/projects/_domain/providers/gemini-character-describer'
     );
-    const describer = new GeminiCharacterDescriber();
+    // Inject the user's LiteLLM key so the call routes through the
+    // gateway and the cron sync attributes the spend back to them.
+    // Falls back to direct SDK if key/gateway aren't set up.
+    let litellmKey: string | null = null;
+    try {
+      const { ensureLiteLlmKey } = await import('@/lib/credits/litellm-keys');
+      const provisioned = await ensureLiteLlmKey(ctx.userId);
+      litellmKey = provisioned.litellm_key;
+    } catch (err) {
+      console.warn('[describeCharacterAction] LiteLLM key unavailable, falling back to SDK:', err);
+    }
+    const describer = new GeminiCharacterDescriber({
+      litellmKey,
+      userId: ctx.userId,
+    });
     const { descriptor } = await describer.describe({
       imageUrl: parsedInput.imageUrl,
       name: parsedInput.name,

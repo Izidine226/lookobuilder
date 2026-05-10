@@ -13,6 +13,7 @@ import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, Sideb
 import { signOutAction } from "@/data/auth/sign-out";
 import { User } from "@supabase/supabase-js";
 import { ChevronUp, Film, FolderKanban, Home, Lock, LogOut, Settings, Sparkles } from "lucide-react";
+import { CreditBalanceBadge } from "./_components/CreditBalanceBadge";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTransition } from "react";
@@ -83,6 +84,9 @@ export function AppSidebarContent({ user }: { user: User }) {
     </SidebarGroup>
   </SidebarContent>
     <SidebarFooter>
+      <div className="px-2 pb-2">
+        <CreditBalanceBadge />
+      </div>
       <SidebarMenu>
         <SidebarMenuItem>
           <DropdownMenu>
