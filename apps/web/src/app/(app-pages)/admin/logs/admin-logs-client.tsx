@@ -33,6 +33,7 @@ type LogRow = {
   status: string | null;
   error_message: string | null;
   inngest_run_id: string | null;
+  trace_id: string | null;
   metadata: Record<string, unknown> | null;
 };
 
@@ -78,6 +79,7 @@ export function AdminLogsClient() {
   const [source, setSource] = useState<string>('');
   const [userId, setUserId] = useState<string>('');
   const [sceneId, setSceneId] = useState<string>('');
+  const [traceId, setTraceId] = useState<string>('');
 
   // Track scrollback so we don't re-fetch the whole history every 3s —
   // only the rows newer than the most recent we have.
@@ -90,6 +92,7 @@ export function AdminLogsClient() {
       if (source) params.set('source', source);
       if (userId) params.set('user_id', userId);
       if (sceneId) params.set('scene_id', sceneId);
+      if (traceId) params.set('trace_id', traceId);
       if (!initial && latestTsRef.current) {
         params.set('since', latestTsRef.current);
       }
@@ -118,7 +121,7 @@ export function AdminLogsClient() {
         setError(e instanceof Error ? e.message : 'fetch failed');
       }
     },
-    [level, source, userId, sceneId],
+    [level, source, userId, sceneId, traceId],
   );
 
   // Refetch the WHOLE list when filters change.
@@ -166,7 +169,7 @@ export function AdminLogsClient() {
       </header>
 
       {/* Filters */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <select
           value={level}
           onChange={(e) => setLevel(e.target.value)}
@@ -201,6 +204,11 @@ export function AdminLogsClient() {
           placeholder="scene_id (uuid)"
           value={sceneId}
           onChange={(e) => setSceneId(e.target.value.trim())}
+        />
+        <Input
+          placeholder="trace_id"
+          value={traceId}
+          onChange={(e) => setTraceId(e.target.value.trim())}
         />
       </div>
 
@@ -267,6 +275,19 @@ export function AdminLogsClient() {
                         {r.scene_id ? `scene=${r.scene_id.slice(0, 8)}` : ''}
                         {r.shot_id ? ` shot=${r.shot_id.slice(0, 8)}` : ''}
                         {r.user_id ? ` user=${r.user_id.slice(0, 8)}` : ''}
+                        {r.trace_id && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTraceId(r.trace_id ?? '');
+                            }}
+                            className="ml-1 rounded bg-emerald-500/15 px-1 text-[10px] text-emerald-400 hover:bg-emerald-500/30"
+                            title="Cliquer pour filtrer sur cette trace"
+                          >
+                            {r.trace_id}
+                          </button>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-xs tabular-nums text-muted-foreground">
                         {formatDuration(r.duration_ms)}

@@ -816,9 +816,25 @@ export const describeCharacterAction = authActionClient
     } catch (err) {
       console.warn('[describeCharacterAction] LiteLLM key unavailable, falling back to SDK:', err);
     }
+    const { logger, newTraceId } = await import('@/lib/logging/logger');
+    const describeTraceId = newTraceId();
+    logger.info({
+      source: 'action',
+      event: 'action.describe_character.started',
+      user_id: ctx.userId,
+      trace_id: describeTraceId,
+      status: 'started',
+      metadata: {
+        target_id: parsedInput.id,
+        target_kind: parsedInput.kind,
+        path: litellmKey ? 'gateway' : 'sdk',
+      },
+    });
     const describer = new GeminiCharacterDescriber({
       litellmKey,
       userId: ctx.userId,
+      targetId: parsedInput.id,
+      traceId: describeTraceId,
     });
     const { descriptor } = await describer.describe({
       imageUrl: parsedInput.imageUrl,

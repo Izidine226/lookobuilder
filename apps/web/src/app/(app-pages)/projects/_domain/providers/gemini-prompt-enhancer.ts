@@ -21,6 +21,7 @@ import {
   callGatewayChat,
   toDataUrl,
 } from '@/lib/credits/gateway-chat';
+import { timed } from '@/lib/logging/logger';
 import type {
   EnhancePromptInput,
   EnhancePromptOutput,
@@ -40,6 +41,10 @@ export type GeminiPromptEnhancerOptions = {
   litellmKey?: string | null;
   /** Stored as request metadata for spend attribution. */
   userId?: string | null;
+  /** Scope for the structured log row — lets the admin tail filter by scene. */
+  sceneId?: string | null;
+  /** Optional correlation id threaded by the calling action. */
+  traceId?: string | null;
 };
 
 export class GeminiPromptEnhancer implements PromptEnhancer {
@@ -53,10 +58,34 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
   }
 
   async enhance(input: EnhancePromptInput): Promise<EnhancePromptOutput> {
+    const logCtx = {
+      source: 'provider' as const,
+      provider: 'gemini',
+      model: MODEL,
+      user_id: this.options.userId ?? null,
+      scene_id: this.options.sceneId ?? null,
+      metadata: {
+        frame: input.frame,
+        prompt_chars: input.userPrompt.length,
+        known_characters: input.knownCharacterNames.length,
+        path: this.options.litellmKey && process.env.LITELLM_GATEWAY_URL ? 'gateway' : 'sdk',
+        trace_id: this.options.traceId ?? null,
+      },
+    };
     // Gateway path takes precedence when a user key is available.
     if (this.options.litellmKey && process.env.LITELLM_GATEWAY_URL) {
-      return this.enhanceViaGateway(input);
+      return timed(
+        { ...logCtx, event: 'provider.prompt_enhancer.gateway' },
+        () => this.enhanceViaGateway(input),
+      );
     }
+    return timed(
+      { ...logCtx, event: 'provider.prompt_enhancer.sdk' },
+      () => this.enhanceViaSdk(input),
+    );
+  }
+
+  private async enhanceViaSdk(input: EnhancePromptInput): Promise<EnhancePromptOutput> {
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {

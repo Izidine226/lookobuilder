@@ -7,6 +7,7 @@
 import 'server-only';
 import { GoogleGenAI, Type } from '@google/genai';
 import { callGatewayChat, toDataUrl } from '@/lib/credits/gateway-chat';
+import { timed } from '@/lib/logging/logger';
 import type {
   CharacterVisualDescriber,
   DescribeCharacterInput,
@@ -23,16 +24,40 @@ const MODEL = 'gemini-2.5-flash';
 export type GeminiCharacterDescriberOptions = {
   litellmKey?: string | null;
   userId?: string | null;
+  /** Catalog id of the character/location row being described. */
+  targetId?: string | null;
+  traceId?: string | null;
 };
 
 export class GeminiCharacterDescriber implements CharacterVisualDescriber {
   constructor(private readonly options: GeminiCharacterDescriberOptions = {}) {}
 
   async describe(input: DescribeCharacterInput): Promise<DescribeCharacterOutput> {
+    const logCtx = {
+      source: 'provider' as const,
+      provider: 'gemini',
+      model: MODEL,
+      user_id: this.options.userId ?? null,
+      metadata: {
+        target_kind: input.kind ?? 'character',
+        target_id: this.options.targetId ?? null,
+        path: this.options.litellmKey && process.env.LITELLM_GATEWAY_URL ? 'gateway' : 'sdk',
+        trace_id: this.options.traceId ?? null,
+      },
+    };
     if (this.options.litellmKey && process.env.LITELLM_GATEWAY_URL) {
-      return this.describeViaGateway(input);
+      return timed(
+        { ...logCtx, event: 'provider.describer.gateway' },
+        () => this.describeViaGateway(input),
+      );
     }
+    return timed(
+      { ...logCtx, event: 'provider.describer.sdk' },
+      () => this.describeViaSdk(input),
+    );
+  }
 
+  private async describeViaSdk(input: DescribeCharacterInput): Promise<DescribeCharacterOutput> {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY manquant.');

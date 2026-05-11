@@ -51,8 +51,23 @@ export type LogContext = {
   error_message?: string | null;
   inngest_run_id?: string | null;
   inngest_event_id?: string | null;
+  trace_id?: string | null;
   metadata?: Record<string, unknown>;
 };
+
+/**
+ * Generate a short, sortable trace id. Threaded by the originating
+ * action through Inngest events + provider constructors so the admin
+ * viewer can show an entire user-triggered chain in one filter.
+ *
+ * Format: `t_<base36 ms><6 random>` — sortable lexicographically by
+ * time, opaque enough to not leak structure.
+ */
+export function newTraceId(): string {
+  const ms = Date.now().toString(36);
+  const rnd = Math.random().toString(36).slice(2, 8);
+  return `t_${ms}${rnd}`;
+}
 
 const DEV = process.env.NODE_ENV !== "production";
 
@@ -63,6 +78,7 @@ function consoleMirror(ctx: LogContext): void {
   if (ctx.duration_ms !== undefined && ctx.duration_ms !== null) {
     pieces.push(`${ctx.duration_ms}ms`);
   }
+  if (ctx.trace_id) pieces.push(`trace=${ctx.trace_id}`);
   if (ctx.user_id) pieces.push(`user=${ctx.user_id.slice(0, 8)}`);
   if (ctx.scene_id) pieces.push(`scene=${ctx.scene_id.slice(0, 8)}`);
   if (ctx.shot_id) pieces.push(`shot=${ctx.shot_id.slice(0, 8)}`);
@@ -108,6 +124,7 @@ async function writeLog(ctx: LogContext): Promise<void> {
       error_message: ctx.error_message ?? null,
       inngest_run_id: ctx.inngest_run_id ?? null,
       inngest_event_id: ctx.inngest_event_id ?? null,
+      trace_id: ctx.trace_id ?? null,
       metadata: ctx.metadata ?? {},
     });
   } catch (err) {

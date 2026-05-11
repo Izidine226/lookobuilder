@@ -26,6 +26,8 @@ export type NanoBananaSceneOptions = {
   seriesId?: string | null;
   /** Free-form "start" / "end" tag (which frame this call is for). */
   frame?: 'start' | 'end' | null;
+  /** Correlation id minted by the calling action. */
+  traceId?: string | null;
 };
 
 export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
@@ -53,6 +55,7 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       user_id: this.options.userId ?? null,
       scene_id: this.options.sceneId ?? null,
       series_id: this.options.seriesId ?? null,
+      trace_id: this.options.traceId ?? null,
     };
     const sumPromptChars = input.prompt.length + (input.hint?.length ?? 0);
     logger.info({
