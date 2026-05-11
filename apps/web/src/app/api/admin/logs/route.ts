@@ -12,8 +12,6 @@ import { NextResponse, type NextRequest } from "next/server";
 import { isAdmin } from "@/lib/auth/admin";
 import { getSupabaseServiceClient } from "@/lib/inngest/supabase-service";
 
-export const dynamic = "force-dynamic";
-
 export async function GET(request: NextRequest) {
   const { ok } = await isAdmin();
   if (!ok) return NextResponse.json({ error: "forbidden" }, { status: 403 });
