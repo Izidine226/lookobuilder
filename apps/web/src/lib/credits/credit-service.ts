@@ -28,6 +28,7 @@
 import "server-only";
 
 import { getSupabaseServiceClient } from "@/lib/inngest/supabase-service";
+import { logger } from "@/lib/logging/logger";
 import {
   type CreditCostBreakdown,
   creditsToUsd,
@@ -89,6 +90,12 @@ export type HoldInput = EntityRef &
     provider_cost_usd: number;    // raw provider cost
     description?: string;
     metadata?: Record<string, unknown>;
+    // Optional explicit scope fields. When `ref_kind`/`ref_id` already
+    // capture the entity, these are redundant — but the logger likes them
+    // typed directly so the admin dashboard can filter by scene_id.
+    series_id?: string | null;
+    scene_id?: string | null;
+    shot_id?: string | null;
   };
 
 /**
@@ -108,6 +115,21 @@ export async function holdCredits(
   // row locking. Today's two-step is OK for moderate load.
   const { balance } = await getCreditBalance(input.user_id);
   if (balance < breakdown.credits) {
+    logger.warn({
+      source: "credit",
+      event: "credit.hold.insufficient",
+      status: "error",
+      user_id: input.user_id,
+      scene_id: input.scene_id ?? null,
+      shot_id: input.shot_id ?? null,
+      provider: input.provider ?? null,
+      error_message: `Need ${breakdown.credits}, have ${balance}`,
+      metadata: {
+        required: breakdown.credits,
+        available: balance,
+        operation: input.operation,
+      },
+    });
     throw new InsufficientCreditsError(breakdown.credits, balance);
   }
 
@@ -133,7 +155,27 @@ export async function holdCredits(
     .single();
   if (error) throw new Error(`holdCredits: ${error.message}`);
   // biome-ignore lint/suspicious/noExplicitAny: untyped insert return
-  return { tx_id: (data as any).id as string, breakdown };
+  const tx_id = (data as any).id as string;
+  logger.info({
+    source: "credit",
+    event: "credit.hold.created",
+    status: "ok",
+    user_id: input.user_id,
+    series_id: input.series_id ?? null,
+    scene_id: input.scene_id ?? null,
+    shot_id: input.shot_id ?? null,
+    provider: input.provider ?? null,
+    model: input.model ?? null,
+    metadata: {
+      tx_id,
+      credits: breakdown.credits,
+      provider_cost_usd: breakdown.provider_cost_usd,
+      markup: breakdown.markup,
+      operation: input.operation,
+      balance_after: balance - breakdown.credits,
+    },
+  });
+  return { tx_id, breakdown };
 }
 
 /**
@@ -250,6 +292,19 @@ export async function refundHold(params: {
       metadata: params.metadata ?? {},
     });
   if (insertErr) throw new Error(`refundHold insert: ${insertErr.message}`);
+  logger.info({
+    source: "credit",
+    event: "credit.refund.created",
+    status: "ok",
+    user_id: params.user_id,
+    provider: hold.provider ?? null,
+    model: hold.model ?? null,
+    metadata: {
+      parent_tx_id: params.hold_tx_id,
+      credits_refunded: refundAmount,
+      reason: params.reason,
+    },
+  });
 }
 
 /**
