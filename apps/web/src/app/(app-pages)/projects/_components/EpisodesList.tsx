@@ -11,6 +11,7 @@ import {
 } from '@/data/user/projects';
 import {
   animateEpisodeAction,
+  deleteSceneAction,
   generateEpisodeImagesAction,
 } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
@@ -28,7 +29,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, useTransition } from 'react';
 import { toast } from 'sonner';
-import type { ProjectEpisode } from '../_domain/types';
+import type { ProjectEpisode, ProjectScene } from '../_domain/types';
 
 interface EpisodesListProps {
   projectId: string;
@@ -399,31 +400,93 @@ function EpisodeCard({
             </p>
           ) : (
             episode.scenes.map((s) => (
-              <Link
+              <SceneRow
                 key={s.id}
-                href={`/projects/${projectId}/scenes/${s.id}`}
-                className={cn(
-                  'block rounded-md border bg-muted/10 p-3 transition',
-                  'hover:border-primary/40 hover:bg-muted/30',
-                )}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold tabular-nums">
-                    Scène {s.order}
-                  </span>
-                  <span className="truncate text-sm font-medium">{s.title}</span>
-                  <span className="ml-auto text-[11px] text-muted-foreground">
-                    {s.shotCount} prise{s.shotCount > 1 ? 's' : ''}
-                  </span>
-                </div>
-                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                  {s.script || 'Aucun script.'}
-                </p>
-              </Link>
+                projectId={projectId}
+                scene={s}
+                onDeleted={() => router.refresh()}
+              />
             ))
           )}
         </CardContent>
       )}
     </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Scene row — clickable card with inline delete (only when no shots yet)
+// ---------------------------------------------------------------------------
+
+function SceneRow({
+  projectId,
+  scene,
+  onDeleted,
+}: {
+  projectId: string;
+  scene: ProjectScene;
+  onDeleted: () => void;
+}) {
+  const [isPending, startTransition] = useTransition();
+
+  const remove = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const extra =
+      scene.shotCount > 0
+        ? `\n\nElle a ${scene.shotCount} prise(s) — celles-ci seront aussi supprimées.`
+        : '';
+    if (!confirm(`Supprimer la scène "${scene.title}" ?${extra}`)) return;
+    startTransition(async () => {
+      const res = await deleteSceneAction({ sceneId: scene.id });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      toast.success('Scène supprimée');
+      onDeleted();
+    });
+  };
+
+  return (
+    <div className="relative">
+      <Link
+        href={`/projects/${projectId}/scenes/${scene.id}`}
+        className={cn(
+          'block rounded-md border bg-muted/10 p-3 transition',
+          'hover:border-primary/40 hover:bg-muted/30',
+        )}
+      >
+        <div className="flex items-center gap-2">
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold tabular-nums">
+            Scène {scene.order}
+          </span>
+          <span className="truncate text-sm font-medium">{scene.title}</span>
+          <span className="ml-auto text-[11px] text-muted-foreground">
+            {scene.shotCount} prise{scene.shotCount > 1 ? 's' : ''}
+          </span>
+          <span className="w-7" aria-hidden />
+        </div>
+        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+          {scene.script || 'Aucun script.'}
+        </p>
+      </Link>
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        onClick={remove}
+        disabled={isPending}
+        aria-label="Supprimer la scène"
+        title="Supprimer la scène"
+        className="absolute right-2 top-2 size-7"
+      >
+        {isPending ? (
+          <Spinner className="size-3.5" />
+        ) : (
+          <Trash2 className="size-3.5" />
+        )}
+      </Button>
+    </div>
   );
 }
