@@ -28,3 +28,7 @@ playwright/.auth/
 
 # video generation audit logs
 logs/video-generations/*.md
+apps/web/logs/
+
+# turbo cache
+turbo/cache/0520620c475d4cb0-manifest.json

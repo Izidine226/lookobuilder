@@ -46,7 +46,6 @@ export type Database = {
           owner_id: string | null
           series_id: string
           updated_at: string
-          visual_description: string | null
           visual_descriptor: string | null
         }
         Insert: {
@@ -60,7 +59,6 @@ export type Database = {
           owner_id?: string | null
           series_id: string
           updated_at?: string
-          visual_description?: string | null
           visual_descriptor?: string | null
         }
         Update: {
@@ -74,7 +72,6 @@ export type Database = {
           owner_id?: string | null
           series_id?: string
           updated_at?: string
-          visual_description?: string | null
           visual_descriptor?: string | null
         }
         Relationships: [
@@ -214,7 +211,6 @@ export type Database = {
           owner_id: string | null
           series_id: string
           updated_at: string
-          visual_description: string | null
           visual_descriptor: string | null
         }
         Insert: {
@@ -228,7 +224,6 @@ export type Database = {
           owner_id?: string | null
           series_id: string
           updated_at?: string
-          visual_description?: string | null
           visual_descriptor?: string | null
         }
         Update: {
@@ -242,7 +237,6 @@ export type Database = {
           owner_id?: string | null
           series_id?: string
           updated_at?: string
-          visual_description?: string | null
           visual_descriptor?: string | null
         }
         Relationships: [
