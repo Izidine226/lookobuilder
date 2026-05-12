@@ -57,17 +57,28 @@ export class NanoBananaImageEditor implements ImageEditor {
       })
       .join('\n\n');
 
-    // When at least one IDENTITY ref is present, lock the cast: the model
-    // must NOT introduce extra people beyond those named (test report
-    // 2026-04-30 — strangers appearing in the output even when the source
-    // had only the project's two characters).
+    // Cast handling — split into TWO independent clauses so the model
+    // doesn't confuse "may include" with "must include":
+    //   1) "No strangers" — universal: don't invent walk-ons (test report
+    //      2026-04-30: waiters / bystanders appearing out of nowhere).
+    //   2) "Identity refs are anchors, not a shopping list" — the named
+    //      subjects are ONLY drawn when the instruction itself asks for
+    //      them (or when they are already visible in Image 1). Having a
+    //      reference attached does NOT mean the person must be in the
+    //      output (test report 2026-05-11: editing a single-person scene
+    //      pulled in extra characters from the auto-injected cast).
     const identityNames = refs
       .filter((r) => r.role === 'identity')
       .map((r) => r.label);
-    const castLockClause =
+    const noStrangersClause =
+      'No strangers rule: do NOT invent new people. Do NOT add waiters, bystanders, extras or any character that was not already visible in Image 1 and is not explicitly requested in the instruction below. Same number of people as the source unless the instruction explicitly asks otherwise.';
+    const identityScopeClause =
       identityNames.length > 0
-        ? `Cast lock: the output may ONLY contain the named subjects whose IDENTITY refs follow (${identityNames.join(', ')}) plus the people already visible in Image 1. Do NOT invent new persons, do NOT add waiters / strangers / bystanders that were not in the source. Same number of people as the source unless the instruction explicitly asks otherwise.`
+        ? `Identity references provided (${identityNames.join(', ')}) are VISUAL ANCHORS to lock the face / outfit / hair of those subjects IF AND ONLY IF the instruction below names them or they are already present in Image 1. Do NOT add a listed subject to the output just because their reference is attached — references are anchors, not a shopping list.`
         : '';
+    const castLockClause = [noStrangersClause, identityScopeClause]
+      .filter(Boolean)
+      .join(' ');
 
     const prompt = [
       'You are editing the FIRST image (Image 1) — the source. Output a single edited image, same aspect ratio.',

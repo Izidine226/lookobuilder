@@ -26,7 +26,7 @@
  */
 
 import 'server-only';
-import { substituteVisualDescriptors } from '../visual-descriptor-substitutor';
+// substituteVisualDescriptors replaced by Grok-specific substituteForGrok below
 import { logGrokPayload } from '../video-generation-logger';
 import type {
   AnimateErrorCode,
@@ -81,10 +81,23 @@ export class GrokImagineVideoGenerator implements VideoGenerator {
       visualDescriptor: r.visualDescriptor ?? null,
     }));
 
-    // 2. Substitute @names in the motion prompt.
-    // By doing this, we drop the proper names and only send physical descriptions.
-    // This bypasses Grok's strict "public figure / real person" moderation filters.
-    const substitutedPrompt = substituteVisualDescriptors(input.motionPrompt, cast);
+    // 2. Build unique short identifiers for each character so Grok can
+    // distinguish them unambiguously (unlike the generic "the man"/"the woman"
+    // from substituteVisualDescriptors which breaks with multiple same-gender chars).
+    let substitutedPrompt = substituteForGrok(input.motionPrompt, cast);
+
+    // Append consistency guard.
+    const SYSTEM_INSTRUCTIONS = " Strictly maintain the reference image's composition and framing. Do not add any new characters or subjects not explicitly mentioned. Ensure visual consistency. No text overlays.";
+
+    // Grok hard limit: 4096 chars. Safe margin for UTF-8 encoding.
+    const GROK_PROMPT_LIMIT = 3900;
+    const maxContentLength = GROK_PROMPT_LIMIT - SYSTEM_INSTRUCTIONS.length;
+
+    if (substitutedPrompt.length > maxContentLength) {
+      substitutedPrompt = truncateAtSentence(substitutedPrompt, maxContentLength);
+    }
+
+    substitutedPrompt += SYSTEM_INSTRUCTIONS;
 
     // 3. Assemble the final body.
     // We strictly avoid sending the character names to prevent content moderation.
@@ -235,6 +248,103 @@ function clamp(n: number, min: number, max: number): number {
 
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/**
+ * Truncate a prompt at the last complete sentence boundary (newline or period)
+ * before `maxLen`. Falls back to a hard cut if no boundary is found.
+ */
+function truncateAtSentence(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const slice = text.slice(0, maxLen);
+  const lastNewline = slice.lastIndexOf('\n');
+  const lastPeriod = slice.lastIndexOf('. ');
+  const boundary = Math.max(lastNewline, lastPeriod);
+  if (boundary > maxLen * 0.5) {
+    return text.slice(0, boundary + 1).trimEnd();
+  }
+  return slice.trimEnd();
+}
+
+/**
+ * Grok-specific substitution: replaces @Name with a unique short physical
+ * identifier (30-60 chars) that's used EVERY time the character is mentioned.
+ * Unlike the generic substitutor that uses "the man"/"the woman" for repeat
+ * mentions, this ensures Grok can distinguish multiple characters of the
+ * same gender.
+ */
+function substituteForGrok(
+  text: string,
+  cast: Array<{ name: string; visualDescriptor: string | null }>,
+): string {
+  if (!text || !cast.length) return text;
+
+  let out = text;
+  const sorted = [...cast].sort((a, b) => b.name.length - a.name.length);
+
+  for (const person of sorted) {
+    const tag = buildGrokTag(person.visualDescriptor);
+    const escapedName = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?:@)?\\b${escapedName}\\b`, 'gu');
+    out = out.replace(regex, tag);
+  }
+
+  return out;
+}
+
+/**
+ * Build a unique, short physical tag from a visual descriptor.
+ * Extracts gender + one distinguishing trait (hair or main clothing item).
+ * Examples:
+ *   "Femme noire, queue de cheval, blazer fuchsia" → "the black woman in fuchsia blazer"
+ *   "Homme arabe, costume bleu marine" → "the arab man in navy suit"
+ */
+function buildGrokTag(descriptor: string | null): string {
+  if (!descriptor) return 'the character';
+
+  const d = descriptor.toLowerCase();
+
+  // Gender
+  let gender = 'person';
+  if (/femme|fille|woman|girl/.test(d)) gender = 'woman';
+  else if (/homme|garçon|man|boy/.test(d)) gender = 'man';
+
+  // Ethnicity / skin tone (first distinguishing trait)
+  let ethnicity = '';
+  if (/noire|black/.test(d)) ethnicity = 'black ';
+  else if (/blanche|white/.test(d)) ethnicity = 'white ';
+  else if (/arabe|arab/.test(d)) ethnicity = 'arab ';
+  else if (/métis|mixed/.test(d)) ethnicity = 'mixed-race ';
+  else if (/asiati|asian/.test(d)) ethnicity = 'asian ';
+
+  // Hair (most distinguishing visual cue)
+  let hair = '';
+  const hairMatch = d.match(
+    /queue de cheval|chignon|bob|boucl[ée]s?|liss?es?|blond|brun|roux|tress|dreadlock|afro|messy bun|carré/,
+  );
+  if (hairMatch) {
+    const h = hairMatch[0];
+    if (/queue de cheval/.test(h)) hair = ', high ponytail';
+    else if (/chignon/.test(h)) hair = ', bun';
+    else if (/messy bun/.test(h)) hair = ', messy bun';
+    else if (/bob|carré/.test(h)) hair = ', bob haircut';
+    else if (/boucl/.test(h)) hair = ', curly hair';
+    else if (/liss/.test(h)) hair = ', straight hair';
+    else if (/blond/.test(h)) hair = ', blonde';
+    else if (/brun/.test(h)) hair = ', brunette';
+    else hair = `, ${h}`;
+  }
+
+  // Main clothing item
+  let clothing = '';
+  const clothingMatch = d.match(
+    /blazer\s+\w+|costume\s+[\w\s]+(?:marine|noir|gris)|robe\s+\w+|crop top\s+\w+|chemisier?\s+\w+|veste\s+\w+/,
+  );
+  if (clothingMatch) {
+    clothing = ` in ${clothingMatch[0].slice(0, 25)}`;
+  }
+
+  return `the ${ethnicity}${gender}${hair}${clothing}`.trim();
 }
 
 async function safeText(res: Response): Promise<string> {

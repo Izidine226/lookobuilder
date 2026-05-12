@@ -16,6 +16,7 @@ import type {
   VideoCapabilities,
   VideoGenerator,
 } from '../../video-generator';
+import { substituteVisualDescriptors } from '../../visual-descriptor-substitutor';
 import {
   type KlingApiClient,
   mapKlingStatus,
@@ -53,10 +54,17 @@ export class KlingV3VideoGenerator implements VideoGenerator {
   }
 
   async animate(input: AnimateInput): Promise<AnimateResult> {
+    // Substitute @names with their physical descriptors but keep the name (@Nom)
+    const cast = (input.references ?? []).map((r) => ({
+      name: r.label,
+      visualDescriptor: r.visualDescriptor ?? null,
+    }));
+    const substitutedPrompt = substituteVisualDescriptors(input.motionPrompt, cast, { keepName: true });
+
     const body: Record<string, unknown> = {
       model_name: process.env.KLING_V3_MODEL ?? 'kling-v3',
       image: stripDataUrlPrefix(input.imageUrl),
-      prompt: input.motionPrompt,
+      prompt: substitutedPrompt,
       duration: String(input.durationSeconds ?? 5),
       aspect_ratio: input.aspectRatio ?? '9:16',
       sound: 'on',

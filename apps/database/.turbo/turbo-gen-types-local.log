@@ -1,7 +1,7 @@
 
-> database@0.0.0 gen-types-local /Users/0xjm/Devs/LOOKO_STORY_BOARD/apps/database
+> database@0.0.0 gen-types-local C:\Users\nebie\Downloads\projet stage\lookobuilder\apps\database
 > supabase gen types typescript --local > ./lib/database.types.ts
 
 Connecting to db 5432
-A new version of Supabase CLI is available: v2.90.0 (currently installed v2.84.10)
+A new version of Supabase CLI is available: v2.98.2 (currently installed v2.84.10)
 We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli

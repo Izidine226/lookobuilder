@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { MentionTextarea } from './MentionTextarea';
 import {
   editSceneImageAction,
+  enhanceImagePromptAction,
   listImageEditorsAction,
 } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
@@ -22,6 +23,7 @@ import {
   Check,
   Images,
   Sparkles,
+  Undo2,
   UserPlus,
   Wand2,
   X,
@@ -38,6 +40,7 @@ import {
   DISTANCE_LABELS,
   HEIGHT_LABELS,
   compileFreeEditInstruction,
+  compileFreeGenerateInstruction,
   compileRepositionInstruction,
 } from '../_domain/reposition-compiler';
 import type { MentionOption } from './MentionTextarea';
@@ -47,7 +50,7 @@ interface SceneImageEditDialogProps {
   projectId: string;
   frame: 'start' | 'end';
   /** Source URL — shown as a thumbnail so the user knows what they're editing. */
-  sourceUrl: string;
+  sourceUrl?: string | null;
   /** Catalog (characters + locations) — fed into the "Add element" picker. */
   mentionOptions: MentionOption[];
   open: boolean;
@@ -110,16 +113,24 @@ export function SceneImageEditDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Reset transient state every time the dialog opens. The component stays
-  // mounted across opens (cf. parent), so without this the gallery refs +
-  // free prompt would carry between two unrelated edits.
+  const [ignoreSource, setIgnoreSource] = useState(false);
+  // Whether the server should auto-inject the scene's cast as identity refs
+  // when the user hasn't selected any character. ON by default (legacy
+  // behaviour) — flip OFF when the user is editing a single-person scene
+  // and doesn't want stray characters showing up.
+  const [autoInjectCast, setAutoInjectCast] = useState(true);
+
+  // Reset transient state every time the dialog opens.
   useEffect(() => {
     if (!open) return;
     setGalleryRefs([]);
     setPickedRefIds([]);
     setFreePrompt('');
     setRepoExtra('');
-    setMode('reposition');
+    setIgnoreSource(!sourceUrl);
+    setMode(sourceUrl ? 'reposition' : 'free');
+    setAutoInjectCast(true);
+    setPrevFreePrompt(null);
   }, [open, sourceUrl]);
 
   // -- Reposition state ----------------------------------------------------
@@ -133,6 +144,13 @@ export function SceneImageEditDialog({
 
   // -- Free edit state -----------------------------------------------------
   const [freePrompt, setFreePrompt] = useState('');
+  // Reformulation state: when the user clicks the wand, we run the prompt
+  // through GeminiPromptEnhancer (which already sees the source image).
+  // We keep the previous value so the user can undo if the rewrite isn't
+  // what they wanted — fail-friendly: AI can be wrong, the user always
+  // wins.
+  const [enhancing, setEnhancing] = useState(false);
+  const [prevFreePrompt, setPrevFreePrompt] = useState<string | null>(null);
   const [pickedRefIds, setPickedRefIds] = useState<string[]>([]);
   const togglePickRef = (id: string) => {
     setPickedRefIds((prev) =>
@@ -184,11 +202,26 @@ export function SceneImageEditDialog({
 
   // -- Compiled preview ----------------------------------------------------
   const compiledInstruction = useMemo(() => {
-    // Gallery refs always belong to the legend Nano Banana sees, regardless
+    // Gallery refs always belong to the legend the model sees, regardless
     // of which tab is active. We surface their labels in the instruction so
     // the model knows there are extra anchor images coming.
     const galleryLabels = galleryRefs.map((g) => g.label);
     const hasPoseRef = galleryRefs.some((g) => g.role === 'pose');
+    // SCRATCH MODE: ignoreSource=true OR no sourceUrl at all → we are NOT
+    // editing an existing image, we are composing a new one from refs +
+    // instruction. The previous code reused compileFreeEditInstruction
+    // ("Edit this image. Preserve every element…") even here, which lied to
+    // the model. We now route to a dedicated compiler.
+    if (ignoreSource || !sourceUrl) {
+      return compileFreeGenerateInstruction({
+        userPrompt: freePrompt,
+        referenceLabels: [
+          ...pickedRefs.map((r) => `@${r.name} (${r.kind})`),
+          ...galleryLabels,
+        ],
+        aspectRatio: '9:16',
+      });
+    }
     if (mode === 'reposition') {
       const base = compileRepositionInstruction({
         angle,
@@ -214,6 +247,8 @@ export function SceneImageEditDialog({
     });
   }, [
     mode,
+    ignoreSource,
+    sourceUrl,
     angle,
     distance,
     height,
@@ -232,6 +267,48 @@ export function SceneImageEditDialog({
     pickedRefs.length > 0 ||
     galleryRefs.length > 0;
 
+  // Reformulation = bouton baguette : envoie le brouillon (ou rien) à
+  // GeminiPromptEnhancer qui voit l'image ancre et renvoie un prompt
+  // structuré (caméra / sujets / décor / lumière). On garde l'ancien texte
+  // pour permettre l'undo.
+  const canEnhance = Boolean(sourceUrl) && !enhancing;
+  const enhancePrompt = async () => {
+    if (!canEnhance) {
+      toast.error("Pas d'image source pour reformuler — utilise d'abord la génération initiale.");
+      return;
+    }
+    setEnhancing(true);
+    try {
+      const res = await enhanceImagePromptAction({
+        sceneId,
+        frame,
+        userPrompt: freePrompt,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const next = res?.data?.enhancedPrompt?.trim();
+      if (!next) {
+        toast.error('Aucun prompt reformulé renvoyé.');
+        return;
+      }
+      setPrevFreePrompt(freePrompt);
+      setFreePrompt(next);
+      toast.success('Prompt reformulé — relis avant de générer.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec de la reformulation');
+    } finally {
+      setEnhancing(false);
+    }
+  };
+  const undoEnhance = () => {
+    if (prevFreePrompt === null) return;
+    setFreePrompt(prevFreePrompt);
+    setPrevFreePrompt(null);
+    toast.success('Brouillon restauré.');
+  };
+
   const submit = async () => {
     setSubmitting(true);
     try {
@@ -247,12 +324,17 @@ export function SceneImageEditDialog({
             ? 'Personnage (réf. visuelle)'
             : 'Lieu (réf. visuelle)',
         role: r.kind === 'character' ? ('identity' as const) : ('general' as const),
+        // Propagate the catalog kind so the server doesn't have to guess
+        // from `role` (which is multi-purpose). A location with role
+        // 'general' was being mis-tagged as 'character' before.
+        kind: r.kind,
       }));
       const galleryRefsPayload = galleryRefs.map((g) => ({
         imageUrl: g.url,
         label: g.label,
         description: "Image d'une autre scène (référence visuelle)",
         role: g.role ?? ('general' as const),
+        kind: 'gallery' as const,
       }));
       const refs = [...catalogRefs, ...galleryRefsPayload];
 
@@ -265,6 +347,8 @@ export function SceneImageEditDialog({
         aspectRatio: '9:16',
         // biome-ignore lint/suspicious/noExplicitAny: editorId narrowed server-side
         editorId: editorId as any,
+        ignoreSource,
+        autoInjectCast,
       });
       if (res?.serverError) {
         toast.error(res.serverError);
@@ -291,20 +375,20 @@ export function SceneImageEditDialog({
         <DialogHeader className="px-6 pt-6">
           <DialogTitle className="flex items-center gap-2 text-base">
             <Wand2 className="size-4 text-primary" />
-            Éditer l'image —{' '}
+            {sourceUrl ? "Éditer l'image — " : "Générer une image — "}
             <span className="text-muted-foreground">
               {frame === 'start' ? 'départ' : 'arrivée'}
             </span>
           </DialogTitle>
           <DialogDescription>
-            Re-rend cette image avec un nouvel angle de caméra ou ajoute des
-            éléments via un prompt libre. La variante éditée est ajoutée à la
-            liste — l'originale reste accessible.
+            {sourceUrl && !ignoreSource 
+              ? "Re-rend cette image avec un nouvel angle de caméra ou ajoute des éléments via un prompt libre. La variante éditée est ajoutée à la liste — l'originale reste accessible."
+              : "Crée une nouvelle image pour cette scène en utilisant un prompt libre et vos personnages/lieux de référence."}
           </DialogDescription>
         </DialogHeader>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1 border-b bg-muted/20 px-6 py-2">
+        <div className={cn("flex items-center gap-1 border-b bg-muted/20 px-6 py-2", (!sourceUrl || ignoreSource) && "hidden")}>
           <TabBtn active={mode === 'reposition'} onClick={() => setMode('reposition')}>
             <Camera className="mr-1 size-3.5" /> Repositionner
           </TabBtn>
@@ -313,30 +397,45 @@ export function SceneImageEditDialog({
           </TabBtn>
         </div>
 
-        <div className="grid max-h-[60vh] gap-4 overflow-y-auto px-6 py-4 md:grid-cols-[180px_1fr]">
+        <div className={cn(
+          "grid max-h-[60vh] gap-4 overflow-y-auto px-6 py-4",
+          sourceUrl && !ignoreSource ? "md:grid-cols-[180px_1fr]" : "grid-cols-1"
+        )}>
           {/* Source preview — sticky-ish reminder of what's being edited */}
-          <div className="space-y-2">
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
-              Source
-            </p>
-            <div className="relative aspect-[9/16] w-full overflow-hidden rounded-md border bg-muted">
-              <Image
-                src={sourceUrl}
-                alt="Source"
-                fill
-                sizes="180px"
-                className="object-cover"
-                unoptimized
-              />
+          {sourceUrl && !ignoreSource && (
+            <div className="space-y-2">
+              <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                Source
+              </p>
+              <div className="relative aspect-[9/16] w-full overflow-hidden rounded-md border bg-muted">
+                <Image
+                  src={sourceUrl}
+                  alt="Source"
+                  fill
+                  sizes="180px"
+                  className="object-cover"
+                  unoptimized
+                />
+              </div>
             </div>
+          )}
+
+          <div className="min-w-0 space-y-3">
             {editors.length > 0 && (
-              <div className="space-y-1">
-                <Label htmlFor="image-editor" className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  Moteur IA
-                </Label>
+              <div className="flex items-center justify-between gap-4 rounded-md border bg-muted/10 p-2">
+                <div className="space-y-0.5">
+                  <Label htmlFor="image-editor-main" className="text-xs font-medium">
+                    Moteur d'intelligence artificielle
+                  </Label>
+                  <p className="text-[10px] text-muted-foreground">
+                    {ignoreSource || !sourceUrl 
+                      ? "Moteur utilisé pour générer l'image à partir de zéro." 
+                      : "Moteur utilisé pour modifier l'image source."}
+                  </p>
+                </div>
                 <select
-                  id="image-editor"
-                  className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                  id="image-editor-main"
+                  className="h-9 min-w-[160px] rounded-md border bg-background px-2 text-sm"
                   value={editorId ?? ''}
                   onChange={(e) => setEditorId(e.target.value || undefined)}
                   disabled={submitting}
@@ -349,9 +448,37 @@ export function SceneImageEditDialog({
                 </select>
               </div>
             )}
-          </div>
 
-          <div className="min-w-0 space-y-3">
+            {/* Auto-injection du casting. Le serveur n'auto-injecte de
+                toute façon plus quand l'utilisateur a déjà coché ≥1
+                personnage — cette case permet en plus de désactiver
+                explicitement le filet de sécurité (ex. édition mono-
+                personnage où tu ne veux AUCUN autre visage). */}
+            <label
+              htmlFor="auto-inject-cast"
+              className="flex cursor-pointer items-start justify-between gap-3 rounded-md border bg-muted/10 p-2"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-xs font-medium">
+                  Auto-injecter le casting
+                </span>
+                <span className="block text-[10px] text-muted-foreground">
+                  Si tu ne coches aucun personnage ci-dessous, le serveur ajoute
+                  automatiquement comme références d'identité tous les
+                  personnages que tu mentionnes par leur nom dans l'instruction.
+                  Décoche pour ne rien injecter même quand tu nommes quelqu'un.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                id="auto-inject-cast"
+                checked={autoInjectCast}
+                onChange={(e) => setAutoInjectCast(e.target.checked)}
+                disabled={submitting}
+                className="mt-0.5 size-4 cursor-pointer rounded border-gray-300 text-primary focus:ring-primary"
+              />
+            </label>
+
             {/* Dedicated "Pose à reproduire" slot — most frequent use of
                 gallery refs in Reposition mode. We surface it above the
                 camera form so the user finds it without hunting in the
@@ -421,6 +548,44 @@ export function SceneImageEditDialog({
                 );
               })()}
 
+            {/* Engine hint for scratch mode (ignoreSource or no source at
+                all). Tells the user what's about to happen — especially
+                important for OpenAI, where the route picks gpt-image-2
+                (multi-ref) vs DALL-E 3 (text-only) based on refs count. */}
+            {(ignoreSource || !sourceUrl) && editorId && (() => {
+              const totalRefs = pickedRefs.length + galleryRefs.length;
+              if (editorId === 'openai-gpt-image-2') {
+                if (totalRefs === 0) {
+                  return (
+                    <div className="rounded-md border border-amber-500/50 bg-amber-500/5 p-2 text-[11px] text-amber-900 dark:text-amber-200">
+                      <strong>Aucune référence sélectionnée.</strong> OpenAI
+                      basculera sur DALL-E 3 (texte seul) — aucune cohérence
+                      visuelle garantie. Ajoute au moins un personnage, un lieu
+                      ou une image de galerie pour activer GPT-Image 2.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="rounded-md border border-emerald-500/40 bg-emerald-500/5 p-2 text-[11px] text-emerald-900 dark:text-emerald-200">
+                    GPT-Image 2 utilisera la <strong>1<sup>re</sup> référence</strong>
+                    {' '}comme canevas et les <strong>{Math.max(0, totalRefs - 1)} autre(s)</strong>
+                    {' '}comme ancrages visuels. Réordonne tes choix pour
+                    changer la référence canevas.
+                  </div>
+                );
+              }
+              if (editorId === 'nano-banana-pro') {
+                return (
+                  <div className="rounded-md border border-sky-500/40 bg-sky-500/5 p-2 text-[11px] text-sky-900 dark:text-sky-200">
+                    Gemini Nano Banana composera depuis tes{' '}
+                    <strong>{totalRefs} référence{totalRefs > 1 ? 's' : ''}</strong>
+                    {' '}+ l'instruction (multimodal natif).
+                  </div>
+                );
+              }
+              return null;
+            })()}
+
             {mode === 'reposition' ? (
               <RepositionForm
                 angle={angle}
@@ -441,14 +606,46 @@ export function SceneImageEditDialog({
                 disabled={submitting}
               />
             ) : (
-              <FreeEditForm
-                prompt={freePrompt}
-                onPromptChange={setFreePrompt}
-                mentionOptions={mentionOptions}
-                pickedRefIds={pickedRefIds}
-                onTogglePickRef={togglePickRef}
-                disabled={submitting}
-              />
+              <div className="space-y-4">
+                {sourceUrl && (
+                  <div className="flex items-center gap-2 rounded-md border bg-orange-500/5 p-2">
+                    <input
+                      type="checkbox"
+                      id="ignore-source"
+                      checked={ignoreSource}
+                      onChange={(e) => {
+                        setIgnoreSource(e.target.checked);
+                        if (e.target.checked) setMode('free');
+                      }}
+                      className="size-4 rounded border-gray-300 text-primary focus:ring-primary"
+                    />
+                    <Label htmlFor="ignore-source" className="cursor-pointer text-xs font-medium">
+                      Ignorer l'image source (repartir de zéro)
+                    </Label>
+                  </div>
+                )}
+                <FreeEditForm
+                  prompt={freePrompt}
+                  onPromptChange={(v) => {
+                    setFreePrompt(v);
+                    // Si l'utilisateur édite le prompt à la main, on
+                    // considère qu'il prend le contrôle : l'undo de la
+                    // reformulation perd son sens (on ne veut pas
+                    // l'écraser à nouveau).
+                    if (prevFreePrompt !== null && v !== freePrompt) {
+                      setPrevFreePrompt(null);
+                    }
+                  }}
+                  mentionOptions={mentionOptions}
+                  pickedRefIds={pickedRefIds}
+                  onTogglePickRef={togglePickRef}
+                  disabled={submitting}
+                  onEnhance={enhancePrompt}
+                  enhancing={enhancing}
+                  canEnhance={canEnhance}
+                  onUndoEnhance={prevFreePrompt !== null ? undoEnhance : undefined}
+                />
+              </div>
             )}
 
             {/* Gallery refs — universal, available in both tabs. The user
@@ -570,7 +767,7 @@ export function SceneImageEditDialog({
               ) : (
                 <Wand2 className="mr-1 size-3.5" />
               )}
-              Éditer
+              {sourceUrl && !ignoreSource ? 'Éditer' : 'Générer'}
             </Button>
           </div>
         </DialogFooter>
@@ -707,7 +904,31 @@ interface FreeEditFormProps {
   pickedRefIds: string[];
   onTogglePickRef: (id: string) => void;
   disabled: boolean;
+  /** Click handler for the "wand" reformulation button. */
+  onEnhance?: () => void;
+  /** True while the wand call is in flight — disables UI + shows spinner. */
+  enhancing?: boolean;
+  /** Whether the wand can run (needs an anchor image upstream). */
+  canEnhance?: boolean;
+  /** When defined, exposes an undo button that restores the pre-rewrite text. */
+  onUndoEnhance?: () => void;
 }
+
+// Placeholder mini-guide cinéma : 4 axes (caméra / sujets / décor /
+// lumière) + un exemple verrouillé pour donner le ton. Apparaît tant que
+// le textarea est vide. Le but : rappeler à l'utilisateur QUOI mettre
+// dans son brouillon, pour que le bouton baguette ait de la matière à
+// reformuler. Sans ça, on tombait sur des prompts contradictoires (cf.
+// rapport de test 2026-05-11 — "Création de Rétroviseur" qui mélangeait
+// 3 caméras incompatibles).
+const FREE_PROMPT_PLACEHOLDER = `Décris en 4 axes pour éviter les contradictions :
+
+CAMÉRA — où elle est, ce qu'elle regarde, quel cadrage (gros plan / plan moyen / plan large).
+SUJETS — qui est dans le cadre (@Nom), position (gauche / centre / droite), pose, regard.
+DÉCOR — ce qu'on voit autour, ce qui doit être préservé depuis l'image source.
+LUMIÈRE — style, intensité, couleur dominante.
+
+Astuce : clique sur la baguette pour que l'IA reformule ton brouillon.`;
 
 function FreeEditForm(p: FreeEditFormProps) {
   const characters = p.mentionOptions.filter(
@@ -719,26 +940,64 @@ function FreeEditForm(p: FreeEditFormProps) {
   return (
     <div className="space-y-3">
       <div className="space-y-1">
-        <Label htmlFor="free-prompt" className="text-xs">
-          Prompt d'édition
-        </Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="free-prompt" className="text-xs">
+            Prompt d'édition
+          </Label>
+          <div className="flex items-center gap-1.5">
+            {p.onUndoEnhance && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={p.onUndoEnhance}
+                disabled={p.disabled || p.enhancing}
+                className="h-6 px-2 text-[10px]"
+                title="Restaurer le brouillon avant reformulation"
+              >
+                <Undo2 className="mr-1 size-3" />
+                Annuler
+              </Button>
+            )}
+            {p.onEnhance && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={p.onEnhance}
+                disabled={p.disabled || !p.canEnhance}
+                className="h-6 px-2 text-[10px]"
+                title={
+                  p.canEnhance
+                    ? "Reformule le brouillon en prompt cinéma structuré (caméra / sujets / décor / lumière) — l'IA lit l'image source."
+                    : "Pas d'image source disponible — impossible de reformuler."
+                }
+              >
+                {p.enhancing ? (
+                  <Spinner className="mr-1 size-3" />
+                ) : (
+                  <Wand2 className="mr-1 size-3" />
+                )}
+                Reformuler
+              </Button>
+            )}
+          </div>
+        </div>
         <MentionTextarea
           id="free-prompt"
           value={p.prompt}
           onChange={p.onPromptChange}
           options={p.mentionOptions}
-          placeholder={
-            'Ex : "ajouter @Marie debout à droite, l\'air amusée", ' +
-            '"changer la lumière en lumière dorée du coucher de soleil", ' +
-            '"remplacer le décor par un café parisien"'
-          }
-          rows={4}
-          disabled={p.disabled}
+          placeholder={FREE_PROMPT_PLACEHOLDER}
+          rows={6}
+          disabled={p.disabled || p.enhancing}
           className="text-xs"
         />
         <p className="text-[10px] text-muted-foreground">
-          Décris le changement en français ou en anglais. La consigne est
-          envoyée telle quelle au modèle, qui ne touche QUE ce que tu décris.
+          Décris en français ou en anglais. La consigne est envoyée telle
+          quelle au modèle. Une caméra = une direction : évite les
+          contradictions (ex. « gros plan miroir » + « on voit la route » +
+          « il regarde l'arrière » → impossible géométriquement).
         </p>
       </div>
 

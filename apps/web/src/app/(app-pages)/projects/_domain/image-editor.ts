@@ -48,6 +48,11 @@ export interface EditImageReference {
    *  copy / don't-copy clause attached to this ref's legend entry.
    *  Defaults to 'general' (model decides). */
   role?: EditReferenceRole;
+  /** Origin of the reference image — drives the legend phrasing
+   *  ("Person @Marie" vs "Location @Café" vs "Anchor frame Galerie 1").
+   *  Distinct from `role`: a location ref still has role='general' but
+   *  kind='location'. Defaults are decided by the caller. */
+  kind?: 'character' | 'location' | 'gallery';
 }
 
 export type EditAspectRatio = '9:16' | '16:9' | '1:1';

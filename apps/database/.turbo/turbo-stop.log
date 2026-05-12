@@ -1,0 +1,9 @@
+
+> database@0.0.0 stop C:\Users\nebie\Downloads\projet stage\lookobuilder\apps\database
+> supabase stop
+
+Stopping containers...
+Stopped supabase local development setup.
+A new version of Supabase CLI is available: v2.98.2 (currently installed v2.84.10)
+We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli
+Local data are backed up to docker volume. Use docker to show them: docker volume ls --filter label=com.supabase.cli.project=nextbase-oss-starter

@@ -46,6 +46,8 @@ export type Database = {
           owner_id: string | null
           series_id: string
           updated_at: string
+          visual_description: string | null
+          visual_descriptor: string | null
         }
         Insert: {
           created_at?: string
@@ -58,6 +60,8 @@ export type Database = {
           owner_id?: string | null
           series_id: string
           updated_at?: string
+          visual_description?: string | null
+          visual_descriptor?: string | null
         }
         Update: {
           created_at?: string
@@ -70,6 +74,8 @@ export type Database = {
           owner_id?: string | null
           series_id?: string
           updated_at?: string
+          visual_description?: string | null
+          visual_descriptor?: string | null
         }
         Relationships: [
           {
@@ -208,6 +214,8 @@ export type Database = {
           owner_id: string | null
           series_id: string
           updated_at: string
+          visual_description: string | null
+          visual_descriptor: string | null
         }
         Insert: {
           created_at?: string
@@ -220,6 +228,8 @@ export type Database = {
           owner_id?: string | null
           series_id: string
           updated_at?: string
+          visual_description?: string | null
+          visual_descriptor?: string | null
         }
         Update: {
           created_at?: string
@@ -232,6 +242,8 @@ export type Database = {
           owner_id?: string | null
           series_id?: string
           updated_at?: string
+          visual_description?: string | null
+          visual_descriptor?: string | null
         }
         Relationships: [
           {
@@ -454,6 +466,7 @@ export type Database = {
           video_end_seconds: number | null
           video_error: string | null
           video_job_id: string | null
+          video_language: string
           video_provider: string | null
           video_start_seconds: number | null
           video_status: Database["public"]["Enums"]["shot_video_status"]
@@ -498,6 +511,7 @@ export type Database = {
           video_end_seconds?: number | null
           video_error?: string | null
           video_job_id?: string | null
+          video_language?: string
           video_provider?: string | null
           video_start_seconds?: number | null
           video_status?: Database["public"]["Enums"]["shot_video_status"]
@@ -542,6 +556,7 @@ export type Database = {
           video_end_seconds?: number | null
           video_error?: string | null
           video_job_id?: string | null
+          video_language?: string
           video_provider?: string | null
           video_start_seconds?: number | null
           video_status?: Database["public"]["Enums"]["shot_video_status"]

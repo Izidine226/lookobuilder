@@ -39,16 +39,23 @@ export const animateShotAction = authActionClient
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
 
-    // 1. Load shot + its selected variant's image URL.
+    // 1. Load shot + its selected variant's image URL + the parent series_id for character lookup.
     const { data: shot, error: shotErr } = await supabase
       .from('shots')
       .select(
-        `id, scene_id, shot_variants(id, image_url, is_selected)`,
+        `id, scene_id, scenes(series_id), shot_variants(id, image_url, is_selected)`,
       )
       .eq('id', parsedInput.shotId)
       .maybeSingle();
     if (shotErr) throw new Error(shotErr.message);
     if (!shot) throw new Error('Shot introuvable.');
+
+    // biome-ignore lint/suspicious/noExplicitAny: untyped nested select
+    const seriesId = (shot as any).scenes?.series_id;
+    const { data: characters } = await supabase
+      .from('characters')
+      .select('name, visual_descriptor, image_url')
+      .eq('series_id', seriesId);
 
     // biome-ignore lint/suspicious/noExplicitAny: untyped nested select
     const variants: any[] = (shot as any).shot_variants ?? [];
@@ -78,6 +85,11 @@ export const animateShotAction = authActionClient
         durationSeconds: parsedInput.durationSeconds,
         aspectRatio: parsedInput.aspectRatio,
         resolution: parsedInput.resolution,
+        references: (characters ?? []).map((c) => ({
+          label: c.name,
+          visualDescriptor: c.visual_descriptor,
+          url: c.image_url ?? '',
+        })),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur inconnue';

@@ -2,7 +2,7 @@
 > database@0.0.0 status C:\Users\nebie\Downloads\projet stage\lookobuilder\apps\database
 > supabase status
 
-Stopped services: [supabase_imgproxy_nextbase-oss-starter supabase_pooler_nextbase-oss-starter]
+Stopped services: [supabase_imgproxy_nextbase-oss-starter supabase_edge_runtime_nextbase-oss-starter supabase_pooler_nextbase-oss-starter]
 supabase local development setup is running.
 
 ╭──────────────────────────────────────╮
@@ -13,14 +13,13 @@ supabase local development setup is running.
 │ MCP     │ http://127.0.0.1:54321/mcp │
 ╰─────────┴────────────────────────────╯
 
-╭──────────────────────────────────────────────────────╮
-│ 🌐 APIs                                              │
-├────────────────┬─────────────────────────────────────┤
-│ Project URL    │ http://127.0.0.1:54321              │
-│ REST           │ http://127.0.0.1:54321/rest/v1      │
-│ GraphQL        │ http://127.0.0.1:54321/graphql/v1   │
-│ Edge Functions │ http://127.0.0.1:54321/functions/v1 │
-╰────────────────┴─────────────────────────────────────╯
+╭─────────────────────────────────────────────────╮
+│ 🌐 APIs                                         │
+├─────────────┬───────────────────────────────────┤
+│ Project URL │ http://127.0.0.1:54321            │
+│ REST        │ http://127.0.0.1:54321/rest/v1    │
+│ GraphQL     │ http://127.0.0.1:54321/graphql/v1 │
+╰─────────────┴───────────────────────────────────╯
 
 ╭───────────────────────────────────────────────────────────────╮
 │ ⛁ Database                                                    │
@@ -36,6 +35,8 @@ supabase local development setup is running.
 ╰─────────────┴────────────────────────────────────────────────╯
 
 ╭───────────────────────────────────────────────────────────────────────────────╮
+A new version of Supabase CLI is available: v2.98.2 (currently installed v2.84.10)
+We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli
 │ 📦 Storage (S3)                                                               │
 ├────────────┬──────────────────────────────────────────────────────────────────┤
 │ URL        │ http://127.0.0.1:54321/storage/v1/s3                             │
@@ -44,5 +45,3 @@ supabase local development setup is running.
 │ Region     │ local                                                            │
 ╰────────────┴──────────────────────────────────────────────────────────────────╯
 
-A new version of Supabase CLI is available: v2.90.0 (currently installed v2.84.10)
-We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli

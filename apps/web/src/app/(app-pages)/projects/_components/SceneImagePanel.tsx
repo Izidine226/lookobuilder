@@ -381,11 +381,11 @@ export function SceneImagePanel({
               size="sm"
               variant="outline"
               onClick={() => setEditOpen(true)}
-              disabled={isImporting || isGenerating || !image.selectedUrl}
+              disabled={isImporting || isGenerating}
               title={
                 image.selectedUrl
                   ? "Repositionner la caméra ou ajouter un élément à l'image sélectionnée"
-                  : 'Sélectionne une variante avant d\'éditer'
+                  : 'Générer une image manuellement avec un prompt et des références'
               }
             >
               <Wand2 className="mr-1 size-3.5" />
@@ -603,32 +603,30 @@ export function SceneImagePanel({
         onOpenChange={setGalleryOpen}
         onPick={pickFromGallery}
       />
-      {image.selectedUrl && (
-        <SceneImageEditDialog
-          sceneId={sceneId}
-          projectId={projectId}
-          frame={frame}
-          sourceUrl={image.selectedUrl}
-          mentionOptions={mentionOptions}
-          open={editOpen}
-          onOpenChange={setEditOpen}
-          onApplied={(newUrl) => {
-            // The action already persisted the new variant + selected it.
-            // Mirror that into local state so the panel reflects it without
-            // a full page refresh.
-            setImage((prev) => ({
-              ...prev,
-              status: 'ready',
-              selectedUrl: newUrl,
-              variants: [
-                { url: newUrl, createdAt: Date.now() },
-                ...prev.variants.filter((v) => v.url !== newUrl),
-              ].slice(0, 12),
-              error: null,
-            }));
-          }}
-        />
-      )}
+      <SceneImageEditDialog
+        sceneId={sceneId}
+        projectId={projectId}
+        frame={frame}
+        sourceUrl={image.selectedUrl}
+        mentionOptions={mentionOptions}
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        onApplied={(newUrl) => {
+          // The action already persisted the new variant + selected it.
+          // Mirror that into local state so the panel reflects it without
+          // a full page refresh.
+          setImage((prev) => ({
+            ...prev,
+            status: 'ready',
+            selectedUrl: newUrl,
+            variants: [
+              { url: newUrl, createdAt: Date.now() },
+              ...prev.variants.filter((v) => v.url !== newUrl),
+            ].slice(0, 12),
+            error: null,
+          }));
+        }}
+      />
     </Card>
   );
 }

@@ -193,3 +193,59 @@ export function compileFreeEditInstruction(input: FreeEditInput): string {
 
   return parts.join(' ');
 }
+
+/**
+ * Scratch-mode compiler: the user is generating a brand-new still and wants
+ * the model to compose from N reference images + a free-text instruction.
+ * No "Edit this image" clause, no "Preserve every element" clause — those
+ * sentences are lies when there's no source. Instead we frame the call as a
+ * composition task and tell the model explicitly to treat the attached refs
+ * as identity / decor anchors.
+ *
+ * The `referenceLabels` list MUST be in the same order as the images the
+ * caller will attach (multimodal Gemini parts[] / OpenAI image[]) — both
+ * providers correlate by index.
+ */
+export interface FreeGenerateInput {
+  /** What the user typed verbatim. We keep it as-is + add guardrails. */
+  userPrompt: string;
+  /** Ordered list of "@Name (kind)" labels for the legend. Same order as
+   *  the attached images downstream. */
+  referenceLabels?: string[];
+  /** Output aspect framing hint. Defaults to 9:16 vertical. */
+  aspectRatio?: '9:16' | '16:9' | '1:1';
+}
+
+export function compileFreeGenerateInstruction(input: FreeGenerateInput): string {
+  const aspect = input.aspectRatio ?? '9:16';
+  const parts: string[] = [
+    'Generate a NEW cinematic photograph composed from the visual references provided. This is a fresh composition, not an edit of any single image.',
+  ];
+
+  if (input.referenceLabels && input.referenceLabels.length > 0) {
+    parts.push(
+      `Attached reference images in order: ${input.referenceLabels.join(', ')}.`,
+    );
+    parts.push(
+      'Use these references as identity / decor anchors: copy faces, hair, outfits and location details faithfully — do NOT invent alternative looks for the named subjects.',
+    );
+  }
+
+  const trimmed = input.userPrompt.trim();
+  if (trimmed) {
+    parts.push(`Instruction: ${trimmed}`);
+  } else {
+    parts.push(
+      'Instruction: Compose the named subjects together in a believable scene matching the look of the attached references.',
+    );
+  }
+
+  parts.push(
+    `Format: ${aspect} portrait cinematic still, hyper-realistic, professional lighting.`,
+  );
+  parts.push(
+    'No text, no captions, no speech bubbles, no watermark anywhere in the image.',
+  );
+
+  return parts.join(' ');
+}

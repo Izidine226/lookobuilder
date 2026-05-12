@@ -178,13 +178,13 @@ export function SceneVideoPanel({
       const cast = mentionOptions
         .filter((m) => m.kind === 'character')
         .map((m) => m.name);
-      // Full catalog (characters + locations + photos) so the LLM has
-      // visual context AND a strict allowlist — the @-mentions it emits
-      // are then resolved server-side against this exact list.
+      // Catalog for allowlist + resolution. We intentionally omit imageUrl
+      // to keep the request body small (photos are fetched server-side if
+      // needed). Sending data-URI imageUrls from the client would blow past
+      // the Next.js 10MB body size limit.
       const catalog = mentionOptions.map((m) => ({
         name: m.name,
         kind: m.kind,
-        imageUrl: m.imageUrl ?? undefined,
       }));
       const res = await generateActionPlanAction({
         action,
@@ -698,15 +698,26 @@ export function SceneVideoPanel({
                   actionPlan,
                 });
               }}
-              rows={3}
-              placeholder={`Ex : gros plan sur le portefeuille, puis remontée sur le visage de @Marie, contre-champ sur @Paul qui réagit`}
-              className="text-xs"
+              rows={8}
+              placeholder={`Plan vidéo structuré en 5 sections (clique sur la baguette pour le générer automatiquement) :
+
+CAMÉRA : position + cadrage (gros plan / plan moyen / plan large) + mouvement (push-in / pan / dolly) + vitesse.
+SUJETS : qui est dans le cadre (@Nom), position (gauche / centre / droite), pose, regard, sujet principal à suivre.
+ACTION : découpage temporel court (0-2s, 2-5s, …) — ce qui se passe à l'image, bloc par bloc.
+DIALOGUE : qui parle à quel bloc, qui écoute, qui réagit. Ne recopie pas les répliques — elles sont injectées séparément.
+LUMIÈRE : style, intensité, couleur dominante, ambiance.
+
+Astuce : si l'image source contient déjà tout, écris juste ton intention (« gros plan rétroviseur sur @Idriss ») et clique sur Générer le plan — l'IA remplit les 5 sections.`}
+              className="text-xs font-mono"
             />
             <p className="text-[10px] text-muted-foreground">
-              Décris le découpage caméra entre l'image de départ et celle
-              d'arrivée. Ce texte est compilé via Omni (les <code>@noms</code>{' '}
-              deviennent <code>&lt;&lt;&lt;element_N&gt;&gt;&gt;</code>) avant
-              d'être passé à Kling.
+              Plan structuré en 5 sections (caméra / sujets / action / dialogue
+              / lumière). Évite les contradictions caméra (« gros plan miroir »
+              + « on voit la route » + « il regarde l'arrière » → impossible
+              géométriquement). Les <code>@noms</code> deviennent{' '}
+              <code>&lt;&lt;&lt;element_N&gt;&gt;&gt;</code> via Omni avant
+              d'atteindre Kling / Grok. Le dialogue est ajouté en bas du brief
+              avec sa timeline — pas besoin de le recopier ici.
             </p>
 
             <div className="mt-2 grid grid-cols-2 gap-3 rounded-md border bg-muted/10 p-2">

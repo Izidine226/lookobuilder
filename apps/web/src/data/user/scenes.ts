@@ -28,6 +28,7 @@ import type { EditImageReference } from "@/app/(app-pages)/projects/_domain/imag
 import { compileSceneToOmni } from "@/app/(app-pages)/projects/_domain/omni-compiler";
 import { translateToEnglish } from "@/app/(app-pages)/projects/_domain/translate-to-english";
 import { NanoBananaSceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator";
+import { OpenAISceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/openai-scene-generator";
 import { GeminiPromptEnhancer } from "@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer";
 import type { PromptEnhancer } from "@/app/(app-pages)/projects/_domain/prompt-enhancer";
 import type {
@@ -887,16 +888,24 @@ export const generateActionPlanAction = authActionClient
       charNames.length > 0 ? charNames : parsedInput.cast;
 
     const systemInstruction = [
-      "Tu es chef opérateur. Tu écris UN PLAN D'ACTION CAMÉRA — un découpage très court (1 à 2 phrases max, idéalement une seule) qui décrit la séquence des cadrages entre l'image de départ et l'image d'arrivée.",
+      "Tu es chef opérateur + script-supervisor. Tu écris UN PLAN VIDÉO STRUCTURÉ qui transforme l'action et le dialogue de la scène en brief cinématographique exploitable par le moteur d'animation (Kling / Grok / Seedance).",
       "",
-      "=== Format ===",
-      "  • UNE phrase, deux maximum si la scène le justifie. Style direct, ramassé.",
-      "  • CADRAGES et MOUVEMENTS d'abord. Une touche d'émotion autorisée par cadrage (un adjectif, un regard, une attitude — PAS plus). Pas de phrases longues sur la psychologie.",
-      "  • Bon : « Gros plan sur @Marie, agacée. Contre-champ sur @Paul qui détourne le regard. Retour sur @Marie. »",
-      "  • Bon : « Travelling avant sur le portefeuille, puis remontée vers @Marie, le regard inquiet. »",
-      "  • Mauvais : « La caméra s'attarde sur @Marie, son agacement palpable, tandis que… » (trop long, descriptions psychologiques qui s'enchaînent).",
+      "=== Format obligatoire ===",
+      "Le champ \"actionPlan\" DOIT contenir exactement 5 sections, dans cet ordre, avec ces intitulés majuscules suivis d'un deux-points. Une ligne vide ENTRE deux sections, jamais à l'intérieur.",
+      "",
+      "CAMÉRA : <position et hauteur de la caméra, ce qu'elle regarde, cadrage (gros plan / plan moyen / plan large / champ-contrechamp), mouvement (statique / push-in / pan / traveling / dolly) et sa vitesse, transitions éventuelles entre 2-3 cadrages.>",
+      "SUJETS : <qui est dans le cadre avec @mention, position (gauche / centre / droite), profondeur (premier plan / arrière-plan), pose, regard, sujet principal à suivre.>",
+      "ACTION : <découpage temporel court — par blocs de quelques secondes (0-2s / 2-5s / …) : ce qui se passe à l'image. Une ligne par bloc. Garde-le fidèle à l'action écrite.>",
+      "DIALOGUE : <MISE EN SCÈNE VOCALE uniquement — qui parle à quel bloc, qui écoute, qui réagit, lipsync sur quel sujet. NE RECOPIE PAS les répliques (elles seront injectées séparément dans le brief final). Quand personne ne parle, indique « silence » + l'action vocale ambiante (respiration, soupir, etc.).>",
+      "LUMIÈRE : <style d'éclairage, intensité, couleur dominante, ambiance, source de lumière (jour / nuit / néons / fenêtre).>",
+      "",
+      "=== Règles de rédaction ===",
+      "  • Chaque section tient en 1 à 3 phrases courtes maximum. Fragments descriptifs autorisés. Pas de paragraphes littéraires. IMPORTANT : sois concis — la totalité du plan ne doit pas dépasser 250 mots.",
       "  • OBLIGATOIRE : préfixe TOUJOURS chaque nom avec @ (ex. : @Marie, @Paul, @Restaurant). Jamais de nom nu. Le @ permet à l'éditeur de lier chaque mention à la photo de référence — sans @, la cohérence visuelle est cassée.",
-      "  • Pas de balises [GP], pas de bullet points, pas de markdown — juste de la prose ramassée.",
+      "  • Pas de balises [GP], pas de bullet points markdown, pas de titres en plus des 5 sections fixes. Pas de blocs de code.",
+      "  • Une caméra = une direction physique. Si l'intention contient des contradictions géométriques (ex. « gros plan miroir » + « on voit la route » + « il regarde derrière »), résous-les dans la section CAMÉRA et indique brièvement le choix retenu.",
+      "  • Reste fidèle à l'action écrite par l'utilisateur. N'invente pas d'événement non décrit.",
+      "  • Mouvements caméra naturels — pas de zooms violents, pas de transitions brutales, sauf intention narrative explicite.",
       "",
       "=== CASTING STRICT ===",
       "Le projet a un casting fermé. Tu utilises EXCLUSIVEMENT les entrées listées ci-dessous, à l'orthographe exacte (avec accents). Tu ne crées PAS de nouveau personnage, PAS de nouveau lieu. Si l'action mentionne un rôle générique (ex. « le serveur », « le portier »), garde-le générique sans @ — il sera traité comme un figurant, pas comme une référence.",
@@ -910,17 +919,16 @@ export const generateActionPlanAction = authActionClient
         ? "  • Des photos de référence sont fournies en pièces jointes — utilise-les pour comprendre à quoi ressemble chaque personnage / lieu et écrire un plan cohérent avec leur apparence."
         : "",
       "",
-      "=== Règles ===",
-      "  • Reste fidèle aux personnages présents et à l'action décrite. N'invente pas d'événement.",
-      "  • Si l'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement.",
-      "  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t'en pour assurer la continuité visuelle (ouvrir sur le bon sujet). Tu NE LA RÉÉCRIS PAS.",
-      "  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner, pas un texte à jeter.",
+      "=== Priorités ===",
+      "  • Si l'utilisateur fournit une INSTRUCTION (champ « Instruction »), elle est prioritaire — applique-la strictement (elle peut surcharger n'importe quelle section).",
+      "  • Si la SCÈNE PRÉCÉDENTE est fournie, sers-t'en pour assurer la continuité visuelle (ouvrir sur le bon sujet, cohérence de lumière, raccord de regard). Tu NE LA RÉÉCRIS PAS.",
+      "  • Si un PLAN ACTUEL est fourni, considère-le comme un point de départ à raffiner et à reformater dans les 5 sections, pas un texte à jeter.",
       "",
       style && style.id !== "natural"
         ? `Style à respecter dans le ton :\n${style.prompt}`
         : "Ton naturel, cinématographique.",
       "",
-      'Retourne un objet JSON avec un unique champ "actionPlan" (string).',
+      "Retourne UNIQUEMENT le plan structuré en 5 sections — texte brut, sans JSON, sans balises markdown, sans introduction ni conclusion. Commence directement par «\u00a0CAMÉRA\u00a0:».",
     ]
       .filter(Boolean)
       .join("\n");
@@ -945,41 +953,11 @@ export const generateActionPlanAction = authActionClient
       .filter(Boolean)
       .join("\n");
 
-    // Build multimodal parts so the LLM sees the catalog photos alongside
-    // the legend. We filter the catalog to only include items that are
-    // actually mentioned in the text — sending 100 photos for a 2-person
-    // scene is overkill and causes "Unterminated string" JSON errors
-    // when the model gets overwhelmed.
-    const combinedText = [
-      parsedInput.action,
-      parsedInput.dialogue,
-      parsedInput.currentPlan,
-      parsedInput.userPrompt,
-    ]
-      .join(" ")
-      .toLowerCase();
-
-    const filteredCatalog = catalog.filter((e) =>
-      combinedText.includes(e.name.toLowerCase()),
-    );
-
-    const userParts: Array<
-      { text: string } | { inlineData: { mimeType: string; data: string } }
-    > = [{ text: userMessage }];
-
-    if (filteredCatalog.length > 0) {
-      userParts.push({ text: "\n=== Photos de référence du catalogue ===" });
-      for (let i = 0; i < filteredCatalog.length; i++) {
-        const entry = filteredCatalog[i];
-        const inline = await urlToInlineData(entry.imageUrl ?? "");
-        userParts.push({
-          text: `\nImage ${i + 1} (${entry.kind === "character" ? "personnage" : "lieu"}) — @${entry.name}${
-            entry.description?.trim() ? ` — ${entry.description.trim()}` : ""
-          }${inline ? "" : " (pas de photo disponible)"}`,
-        });
-        if (inline) userParts.push({ inlineData: inline });
-      }
-    }
+    // Text-only prompt — no photos. Plan generation relies on names +
+    // descriptions from the system prompt, not visual references. Sending
+    // photos inline previously caused the request body to exceed the 10MB
+    // Next.js server action limit (images were base64-encoded on client).
+    const userParts: Array<{ text: string }> = [{ text: userMessage }];
 
     try {
       const response = await ai.models.generateContent({
@@ -988,17 +966,13 @@ export const generateActionPlanAction = authActionClient
         config: {
           systemInstruction,
           temperature: 0.4,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: { actionPlan: { type: Type.STRING } },
-            required: ["actionPlan"],
-          },
+          maxOutputTokens: 2048,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       });
       const text = response.text;
       if (!text) throw new Error("Réponse vide.");
-      const parsed = JSON.parse(text) as { actionPlan: string };
+      const parsed = { actionPlan: text.trim() };
       // Post-process step 1 : force @-prefix on every catalog name that
       // appears in the plan (Gemini sometimes drops it).
       const allNames =
@@ -1544,8 +1518,9 @@ export const splitSceneAction = authActionClient
 // variant becomes the canonical keyframe (later fed to Kling for video).
 // ---------------------------------------------------------------------------
 
-const sceneImageGenerator: SceneImageGenerator =
+const defaultSceneImageGenerator: SceneImageGenerator =
   new NanoBananaSceneImageGenerator();
+const openaiSceneGenerator = new OpenAISceneImageGenerator();
 
 export const generateSceneImagesAction = authActionClient
   .schema(
@@ -1819,7 +1794,7 @@ export const generateSceneImagesAction = authActionClient
     try {
       outputs = await Promise.all(
         Array.from({ length: parsedInput.count }, () =>
-          sceneImageGenerator.generate({
+          defaultSceneImageGenerator.generate({
             prompt: omniPromptEn,
             references: cappedRefs,
             aspectRatio: "9:16",
@@ -2083,7 +2058,7 @@ async function generateSceneImagesCore(
   try {
     outputs = await Promise.all(
       Array.from({ length: count }, () =>
-        sceneImageGenerator.generate({
+        defaultSceneImageGenerator.generate({
           prompt: omniPromptEn,
           references: usedRefs,
           aspectRatio: "9:16",
@@ -2301,6 +2276,27 @@ const imageEditorIds = Object.keys(imageEditors) as [
   ...ImageEditorId[],
 ];
 
+/**
+ * Resolve the SceneKeyframeReference.kind we should pass to the generator
+ * from an EditImageReference. Priority: client-supplied `kind` (most
+ * trustworthy — comes from the catalog), then a sensible fallback from
+ * `role`. 'gallery' refs map to 'continuity' because that's the closest
+ * concept the generator understands.
+ */
+/** Regex-safe escape for arbitrary user-supplied strings (character names). */
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function refKind(r: EditImageReference): "character" | "location" | "continuity" {
+  if (r.kind === "character") return "character";
+  if (r.kind === "location") return "location";
+  if (r.kind === "gallery") return "continuity";
+  // Legacy callers may not set `kind`. Fall back to role heuristics.
+  if (r.role === "composition") return "location";
+  return "character";
+}
+
 /** Lists every image editor with credentials configured in this deployment.
  *  Powers the picker in the SceneImageEditDialog. */
 export const listImageEditorsAction = authActionClient
@@ -2326,6 +2322,11 @@ export const editSceneImageAction = authActionClient
             role: z
               .enum(["general", "pose", "identity", "lighting", "composition"])
               .optional(),
+            /** Origin of this ref — the catalog kind for character / location
+             *  picks, or 'gallery' for cross-scene picks. Used downstream to
+             *  build a correct legend (Person vs Location vs anchor frame)
+             *  without guessing from `role`. */
+            kind: z.enum(["character", "location", "gallery"]).optional(),
           }),
         )
         .max(6)
@@ -2341,17 +2342,16 @@ export const editSceneImageAction = authActionClient
       aspectRatio: z.enum(["9:16", "16:9", "1:1"]).optional(),
       /** Which editor to use. Defaults to the env-configured DEFAULT_IMAGE_EDITOR. */
       editorId: z.enum(imageEditorIds).optional(),
+      /** When true, the server ignores the existing image for this frame and 
+       *  generates a new one from scratch using the generator. */
+      ignoreSource: z.boolean().optional(),
     }),
   )
   .action(async ({ parsedInput }) => {
     const supabase = await createSupabaseClient();
     const cols = FRAME_COLS[parsedInput.frame];
 
-    // 1. Load the current source URL for this frame, plus the scene's
-    //    text + project so we can auto-inject the active cast as identity
-    //    references (test report 2026-04-30 — repositioning was losing
-    //    character identity / introducing strangers because the model only
-    //    saw the source frame, not the original reference photos).
+    // 1. Load the scene data for identity anchoring + check current source.
     const { data: row, error } = await supabase
       .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: per-frame cols pending gen-types
@@ -2363,100 +2363,148 @@ export const editSceneImageAction = authActionClient
     if (error) throw new Error(error.message);
     // biome-ignore lint/suspicious/noExplicitAny: untyped row
     const sceneRow = row as any;
-    const sourceUrl: string | null = sceneRow?.[cols.url] ?? null;
-    if (!sourceUrl) {
-      throw new Error(
-        `Aucune image ${parsedInput.frame === "start" ? "de départ" : "d'arrivée"} sélectionnée — édite après en avoir choisi une.`,
-      );
-    }
+    
+    // Determine sourceUrl: ignore it if the user explicitly asked to start fresh.
+    const sourceUrl: string | null = parsedInput.ignoreSource 
+      ? null 
+      : (sceneRow?.[cols.url] ?? null);
 
-    // 2. Auto-inject the active cast as identity refs so the editor never
-    //    forgets WHO is in the scene. Only runs when the caller hasn't
-    //    explicitly opted out, AND only adds characters that are NOT
-    //    already present in the user-supplied refs (matched by URL).
+    // 2. Auto-inject the active cast as identity refs.
+    //
+    // Old behaviour (pre 2026-05-11):
+    //   - scanned scene.action/dialogue/action_plan for any character name,
+    //     pushed them all as identity refs,
+    //   - if NONE matched → fallback: inject EVERY character of the series.
+    //   - ran even when the user had explicitly checked their picks.
+    //
+    // That caused two visible bugs:
+    //   - rendering strangers the user never selected (those characters were
+    //     listed in the legend → the cast-lock clause whitelisted them →
+    //     the model painted them in),
+    //   - editing a single-person scene would suddenly add the whole cast.
+    //
+    // New rule (Fail-Fast / least-surprise):
+    //   - If the user picked ≥1 character explicitly → respect them, no
+    //     auto-injection at all (their selection IS the cast).
+    //   - Else, if the user didn't opt out (autoInjectCast !== false):
+    //       inject ONLY characters whose @Name appears in the compiled
+    //       instruction. No silent fallback to "all".
+    //   - autoInjectCast === false → no injection whatsoever.
     const userRefs: EditImageReference[] = parsedInput.references ?? [];
+    const userPickedCharacter = userRefs.some((r) => r.kind === "character");
     const userRefUrls = new Set(userRefs.map((r) => r.imageUrl));
     let autoRefs: EditImageReference[] = [];
-    if (parsedInput.autoInjectCast !== false && sceneRow.series_id) {
-      const haystack = `${String(sceneRow.action ?? "")}\n${String(
-        sceneRow.action_plan ?? "",
-      )}\n${String(sceneRow.dialogue ?? "")}`.toLowerCase();
-      const haystackHasContent = haystack.replace(/\s+/g, "").length > 0;
+
+    const shouldAutoInject =
+      parsedInput.autoInjectCast !== false &&
+      !userPickedCharacter &&
+      sceneRow.series_id;
+
+    if (shouldAutoInject) {
+      // Mention-detection scope = the compiled instruction (what the user
+      // actually typed, including @-mentions inserted by the catalog
+      // autocomplete). We do NOT look at scene.action/dialogue anymore —
+      // those texts often list characters that aren't relevant to THIS
+      // edit, which is what triggered the bug.
+      const haystack = String(parsedInput.instruction ?? "").toLowerCase();
 
       const { data: chars } = await supabase
         .from("characters")
-        // biome-ignore lint/suspicious/noExplicitAny: image_url
         .select("id, name, description, image_url" as any)
         .eq("series_id", sceneRow.series_id);
-      // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-      const allChars = ((chars ?? []) as any[]).filter(
-        (c) =>
-          c.image_url &&
-          typeof c.name === "string" &&
-          !userRefUrls.has(c.image_url),
-      );
-      // Try to scope to characters actually mentioned in the scene text.
-      const mentioned = allChars.filter((c) =>
-        haystack.includes(String(c.name).toLowerCase()),
+
+      const candidates = ((chars ?? []) as any[]).filter(
+        (c) => c.image_url && !userRefUrls.has(c.image_url),
       );
 
-      // FALLBACK : if the scene has no text yet (newly inserted scene) or
-      // none of the catalog names appear in the haystack, the editor would
-      // otherwise run with ZERO identity anchors and Nano Banana / GPT
-      // happily invent strangers. Send the WHOLE catalog instead — the
-      // MAX_REFS cap downstream will trim it. Better to over-anchor than
-      // to lose identity entirely.
-      let baseList: any[];
-      let fallbackUsed = false;
-      if (mentioned.length > 0) {
-        baseList = mentioned;
-      } else {
-        baseList = allChars;
-        fallbackUsed = true;
-      }
+      const mentioned = candidates.filter((c) => {
+        const name = String(c.name).toLowerCase();
+        // Match @Name or bare Name as a whole word.
+        return haystack.includes(`@${name}`) || new RegExp(`\\b${escapeRegex(name)}\\b`, "i").test(haystack);
+      });
 
-      autoRefs = baseList.map((c) => ({
+      autoRefs = mentioned.map((c) => ({
         imageUrl: c.image_url as string,
         label: c.name as string,
-        description:
-          typeof c.description === "string" && c.description.trim()
-            ? `Personnage du projet (${c.description.trim().slice(0, 60)})`
-            : "Personnage du projet",
+        description: c.description ?? "",
         role: "identity" as const,
+        kind: "character" as const,
       }));
-      console.log(
-        `[SceneImage edit] auto-injected ${autoRefs.length} identity ref(s)${
-          fallbackUsed
-            ? ` [fallback: scene text ${haystackHasContent ? "matches no catalog name" : "is empty"}, sending full cast]`
-            : ""
-        }:`,
-        autoRefs.map((r) => r.label).join(", ") || "∅",
-      );
     }
 
-    // Reference cap (Nano Banana Pro / OpenAI start losing fidelity past ~5
-    // images total = source + 4 refs). User refs win over auto-injected ones
-    // because they were explicit picks; cap whatever's left.
     const MAX_REFS = 4;
     let mergedRefs: EditImageReference[] = [...userRefs, ...autoRefs];
     if (mergedRefs.length > MAX_REFS) {
-      const dropped = mergedRefs
-        .slice(MAX_REFS)
-        .map((r) => `${r.role ?? "general"}:${r.label}`)
-        .join(", ");
-      console.warn(
-        `[SceneImage edit] reference cap reached — keeping first ${MAX_REFS}, dropping: ${dropped}`,
-      );
       mergedRefs = mergedRefs.slice(0, MAX_REFS);
     }
 
-    // 3. Run the editor (caller-chosen, or env default).
-    const editor = getImageEditor(parsedInput.editorId);
-    const result = await editor.edit({
-      imageUrl: sourceUrl,
-      instruction: parsedInput.instruction,
-      references: mergedRefs,
-      aspectRatio: parsedInput.aspectRatio ?? "9:16",
+    // 3. Run the provider.
+    let result: { imageUrl: string; provider: string; notes?: string };
+    if (sourceUrl) {
+      // MODE: EDIT (Image-to-Image) — pass the source as the canvas.
+      const editor = getImageEditor(parsedInput.editorId);
+      result = await editor.edit({
+        imageUrl: sourceUrl,
+        instruction: parsedInput.instruction,
+        references: mergedRefs,
+        aspectRatio: parsedInput.aspectRatio ?? "9:16",
+      });
+    } else {
+      // MODE: SCRATCH (compose a new image from refs + instruction).
+      //
+      // Routing matrix:
+      //   editorId='openai-gpt-image-2' + refs≥1 → OpenAIImageEditor.edit()
+      //     hits POST /v1/images/edits with N image[] parts. We promote the
+      //     first ref to image[0] (canvas) and feed the rest as anchors.
+      //     This is the only OpenAI endpoint that accepts visual refs.
+      //   editorId='openai-gpt-image-2' + refs=0 → DALL-E 3 text-only via
+      //     OpenAISceneImageGenerator. No refs → no canvas → fallback path.
+      //   editorId='nano-banana-pro' → NanoBananaSceneImageGenerator which
+      //     pushes every ref as inlineData multimodal. Native support.
+      const useOpenAIEditor =
+        parsedInput.editorId === "openai-gpt-image-2" && mergedRefs.length > 0;
+
+      if (useOpenAIEditor) {
+        const [canvasRef, ...anchorRefs] = mergedRefs;
+        const editor = getImageEditor("openai-gpt-image-2");
+        result = await editor.edit({
+          imageUrl: canvasRef.imageUrl,
+          instruction: parsedInput.instruction,
+          references: anchorRefs,
+          aspectRatio: parsedInput.aspectRatio ?? "9:16",
+        });
+      } else {
+        const generator =
+          parsedInput.editorId === "openai-gpt-image-2"
+            ? openaiSceneGenerator
+            : defaultSceneImageGenerator;
+        const generatorResult = await generator.generate({
+          prompt: parsedInput.instruction,
+          references: mergedRefs.map((r) => ({
+            label: r.label,
+            description: r.description ?? "",
+            imageUrl: r.imageUrl,
+            kind: refKind(r),
+          })),
+          aspectRatio: parsedInput.aspectRatio ?? "9:16",
+        });
+        result = {
+          imageUrl: generatorResult.imageUrl,
+          provider: generatorResult.provider,
+          notes: generatorResult.notes,
+        };
+      }
+    }
+
+    // 3.b. Audit log — without this it's impossible to tell from logs which
+    //      sub-model actually ran (gpt-image-2 vs dall-e-3 vs nano-banana).
+    console.info("[editSceneImage] route", {
+      sceneId: parsedInput.sceneId,
+      editorIdRequested: parsedInput.editorId,
+      ignoreSource: parsedInput.ignoreSource ?? false,
+      hasSource: Boolean(sourceUrl),
+      refsCount: mergedRefs.length,
+      actualProvider: result.provider,
     });
 
     // 3. Persist as a new variant + select it. Same merge logic as the

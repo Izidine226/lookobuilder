@@ -46,7 +46,7 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
     > = [{ text: userPrompt }];
 
     for (const ref of input.references) {
-      const inline = toInlineData(ref.imageUrl);
+      const inline = await toInlineData(ref.imageUrl);
       if (inline) parts.push({ inlineData: inline });
     }
 
@@ -125,57 +125,42 @@ function buildPrompt(
   aspectRatio: string,
   hint: string,
 ): string {
+  // 1. Clear legend for character/location mapping
   const refLegend = references
     .map((r, i) => {
-      const role =
-        r.kind === 'character'
-          ? 'Personnage'
-          : r.kind === 'location'
-            ? 'Lieu'
-            : 'Frame de référence (continuité)';
-      const desc = r.description.trim() ? ` — ${r.description.trim()}` : '';
-      return `Image ${i + 1} (${role}): ${r.label}${desc}`;
+      const n = i + 1;
+      const type = r.kind === 'character' ? 'Person' : 'Location';
+      return `Image ${n} is ${type} "@${r.label}": ${r.description || 'as seen in photo'}`;
     })
     .join('\n');
 
-  // Continuity anchor (e.g. start frame fed when generating the end frame):
-  // we tell the model in plain language that this image is NOT a separate
-  // subject — it's the SAME shot at an earlier instant. Without this hint
-  // the model treats it like any other reference and may invent a new scene.
-  const hasContinuityAnchor = references.some((r) => r.kind === 'continuity');
-  const continuityClause = hasContinuityAnchor
-    ? [
-        '⚠️ CONTINUITÉ : une des images de référence ci-dessous est marquée "Frame de référence (continuité)". C\'est la frame de DÉPART de ce même plan, validée par le réalisateur.',
-        'Tu dois rendre un instant POSTÉRIEUR du même plan : mêmes personnages avec mêmes traits / tenue / coiffure exactes, même décor, même lumière, même cadrage caméra. Seuls la posture, le geste et l\'expression évoluent vers le moment de fin demandé.',
-        'N\'invente pas un nouveau lieu, ne change pas l\'angle de vue, ne change pas l\'éclairage.',
-        '',
-      ].join('\n')
-    : '';
-
-  const visualOnlyPrompt = stripNonVisualSections(omniPrompt);
+  // 2. Simple replacement: use the name directly
+  let finalPrompt = stripNonVisualSections(omniPrompt);
+  references.forEach((r, i) => {
+    const n = i + 1;
+    const marker = `Image ${n} (@${r.label})`;
+    finalPrompt = finalPrompt.split(`<<<element_${n}>>>`).join(marker);
+    finalPrompt = finalPrompt.split(`<<<image_${n}>>>`).join(marker);
+  });
 
   return [
-    '⚠️ STRICT : génère UNE image silencieuse, sans aucun texte visible.',
-    'AUCUNE bulle de dialogue, AUCUN sous-titre, AUCUNE légende, AUCUN watermark, AUCUN logo.',
-    'Si tu vois du texte cité dans la description ci-dessous, c\'est ce que les personnages DIRONT plus tard en vidéo — ne l\'écris PAS dans l\'image.',
+    '### SYSTEM INSTRUCTION',
+    'Generate a high-fidelity cinematic photograph. No text, no speech bubbles, no watermark.',
+    'STRICT FIDELITY: Use the attached reference images to exactly match character faces, outfits, and location details.',
+    `Format: ${aspectRatio} portrait orientation.`,
     '',
-    `Format obligatoire : ${aspectRatio} (vertical TikTok).`,
-    'Cohérence visuelle : les personnages et lieux doivent ressembler EXACTEMENT à leurs photos de référence ci-dessous.',
-    '',
-    continuityClause,
-    references.length > 0 ? 'Légende des images de référence (ordre = numéro) :' : '',
+    '### REFERENCE LEGEND',
     refLegend,
     '',
-    'Scène à représenter (visuel uniquement) :',
-    visualOnlyPrompt,
+    '### SCENE DESCRIPTION',
+    finalPrompt,
     '',
-    hint
-      ? `Notes additionnelles de l'utilisateur (à appliquer en priorité, n'invente rien d'autre) :\n${hint}`
-      : '',
+    hint ? `### USER HINTS (HIGHEST PRIORITY)\n${hint}` : '',
     '',
-    'Rappel final : aucun texte visible nulle part dans l\'image. Que des éléments visuels.',
+    '### STYLE GUIDE',
+    'Hyper-realistic cinematic movie still, high resolution, professional lighting, 8k, photorealistic.',
   ]
-    .filter((s) => s !== '')
+    .filter(Boolean)
     .join('\n');
 }
 
@@ -202,21 +187,24 @@ function stripNonVisualSections(prompt: string): string {
   return out.join('\n').trim();
 }
 
-/**
- * Decode a data URL into the inline_data shape Gemini expects. Returns null
- * for remote URLs we can't fetch synchronously here — caller could pre-fetch
- * them upstream if needed (today we only support data URLs from Supabase
- * because the catalog uploader stores them inline).
- */
-function toInlineData(
+async function toInlineData(
   imageUrl: string,
-): { mimeType: string; data: string } | null {
+): Promise<{ mimeType: string; data: string } | null> {
   if (!imageUrl) return null;
   if (imageUrl.startsWith('data:')) {
     const match = imageUrl.match(/^data:([^;]+);base64,(.+)$/);
     if (!match) return null;
     return { mimeType: match[1], data: match[2] };
   }
-  // Remote URL: not handled here. Caller must fetch + base64 first.
-  return null;
+  if (!/^https?:\/\//i.test(imageUrl)) return null;
+  try {
+    const res = await fetch(imageUrl);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    const mimeType = res.headers.get('content-type') ?? 'image/png';
+    return { mimeType, data: buf.toString('base64') };
+  } catch (err) {
+    console.error('[toInlineData] fetch failed', imageUrl, err);
+    return null;
+  }
 }

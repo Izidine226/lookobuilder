@@ -8,6 +8,7 @@
 export function substituteVisualDescriptors(
   text: string,
   cast: Array<{ name: string; visualDescriptor: string | null }>,
+  options: { keepName?: boolean } = {},
 ): string {
   if (!text || !cast.length) return text;
 
@@ -19,13 +20,30 @@ export function substituteVisualDescriptors(
     if (!person.visualDescriptor) continue;
 
     // Matches @Name, @Name's, @Name, (with any unicode letters/numbers)
-    // Matches @Name or just Name (useful if the prompt was already denormalized and lost the @)
     const escapedName = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`(?:@)?\\b${escapedName}\\b`, 'gu');
 
-    // "the [descriptor]" (dropping the name completely to bypass moderation filters)
-    const substitution = `the ${person.visualDescriptor}`;
-    out = out.replace(regex, substitution);
+    // Create a short version of the descriptor for repetitions (e.g. "the man", "the woman")
+    const fullDesc = person.visualDescriptor.toLowerCase();
+    let shortIdentifier = 'the character';
+    if (fullDesc.includes('man')) shortIdentifier = 'the man';
+    else if (fullDesc.includes('woman')) shortIdentifier = 'the woman';
+    else if (fullDesc.includes('girl')) shortIdentifier = 'the girl';
+    else if (fullDesc.includes('boy')) shortIdentifier = 'the boy';
+    else if (fullDesc.includes('child')) shortIdentifier = 'the child';
+
+    let count = 0;
+    out = out.replace(regex, (match) => {
+      count++;
+      // Use full descriptor for the first mention, then the short identifier for repetitions
+      const substitution = count === 1 ? `the ${person.visualDescriptor}` : shortIdentifier;
+      
+      // If keepName is true, we keep the @Nom alongside the description (e.g. for Kling)
+      if (options.keepName) {
+        return `${substitution} (${match})`;
+      }
+      return substitution;
+    });
   }
 
   return out;
