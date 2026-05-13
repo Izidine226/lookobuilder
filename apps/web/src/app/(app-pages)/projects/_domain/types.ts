@@ -63,4 +63,17 @@ export interface ProjectDetail {
   episodes: ProjectEpisode[];
   characters: ProjectCharacter[];
   locations: ProjectLocation[];
+  /** All generated clips for this project (newest first). */
+  videoCatalog: ProjectVideoCatalogEntry[];
+}
+
+/** Clip row for the project hub “catalog” tab. */
+export interface ProjectVideoCatalogEntry {
+  id: Id;
+  sceneId: Id;
+  sceneTitle: string;
+  videoUrl: string;
+  provider: string | null;
+  durationSeconds: number | null;
+  createdAt: string;
 }

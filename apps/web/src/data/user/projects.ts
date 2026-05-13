@@ -17,6 +17,7 @@ import type {
   ProjectEpisode,
   ProjectLocation,
   ProjectScene,
+  ProjectVideoCatalogEntry,
 } from '@/app/(app-pages)/projects/_domain/types';
 
 // ---------------------------------------------------------------------------
@@ -72,7 +73,8 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
   if (seriesErr) throw new Error(seriesErr.message);
   if (!series) return null;
 
-  const [episodesRes, scenesRes, charsRes, locsRes] = await Promise.all([
+  const [episodesRes, scenesRes, charsRes, locsRes, videoGenRes] =
+    await Promise.all([
     supabase
       .from('episodes')
       .select('id, title, recap, order_index')
@@ -100,12 +102,21 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       .select('id, name, description, image_url, visual_descriptor' as any)
       .eq('series_id', id)
       .order('created_at', { ascending: true }),
+    supabase
+      .from('scene_video_generations')
+      .select(
+        'id, scene_id, video_url, video_provider, duration_seconds, created_at',
+      )
+      .eq('series_id', id)
+      .order('created_at', { ascending: false })
+      .limit(400),
   ]);
 
   if (episodesRes.error) throw new Error(episodesRes.error.message);
   if (scenesRes.error) throw new Error(scenesRes.error.message);
   if (charsRes.error) throw new Error(charsRes.error.message);
   if (locsRes.error) throw new Error(locsRes.error.message);
+  if (videoGenRes.error) throw new Error(videoGenRes.error.message);
 
   // Group scenes under their episodes, preserve creation order within an episode.
   const sceneCounters = new Map<string, number>();
@@ -157,6 +168,29 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     visualDescriptor: l.visual_descriptor ?? null,
   }));
 
+  const sceneTitleById = new Map<string, string>();
+  for (const s of (scenesRes.data ?? []) as any[]) {
+    sceneTitleById.set(s.id as string, (s.title as string) ?? '');
+  }
+
+  // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+  const videoCatalog: ProjectVideoCatalogEntry[] = (
+    (videoGenRes.data ?? []) as any[]
+  ).map((r) => {
+    const sid = r.scene_id as string;
+    const rawTitle = sceneTitleById.get(sid)?.trim() ?? '';
+    return {
+      id: r.id as string,
+      sceneId: sid,
+      sceneTitle: rawTitle.length > 0 ? rawTitle : 'Sans titre',
+      videoUrl: r.video_url as string,
+      provider: (r.video_provider as string | null) ?? null,
+      durationSeconds:
+        typeof r.duration_seconds === 'number' ? r.duration_seconds : null,
+      createdAt: r.created_at as string,
+    };
+  });
+
   // biome-ignore lint/suspicious/noExplicitAny: untyped series row
   const row = series as any;
   return {
@@ -175,6 +209,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     episodes,
     characters,
     locations,
+    videoCatalog,
   };
 }
 

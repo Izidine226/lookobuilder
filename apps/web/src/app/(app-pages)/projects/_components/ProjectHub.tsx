@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { updateProjectAction } from '@/data/user/projects';
-import { FilmIcon, MapPin, PlusCircle, ScrollText, Users } from 'lucide-react';
+import { FilmIcon, MapPin, PlusCircle, ScrollText, Users, Video } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState, useTransition } from 'react';
 import { toast } from 'sonner';
@@ -18,14 +18,12 @@ import type {
 import { CatalogPhotoPanel } from './CatalogPhotoPanel';
 import { ContinueStoryPanel } from './ContinueStoryPanel';
 import { EpisodesList } from './EpisodesList';
+import { ProjectVideoCatalogPanel } from './ProjectVideoCatalogPanel';
 import { StylePicker } from './StylePicker';
 
 /**
- * Hub central d'un projet. 4 onglets :
- *   - Histoire : édite le texte source.
- *   - Scènes : liste avec liens vers l'éditeur par scène.
- *   - Personnages : upload de photos + description.
- *   - Lieux : idem.
+ * Hub central d'un projet. Onglets :
+ *   - Épisodes, Personnages, Lieux, Vidéos (catalogue), Continuer, Histoire.
  */
 export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) {
   const [detail, setDetail] = useState(initialDetail);
@@ -75,10 +73,10 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
       </header>
 
       <Tabs defaultValue="episodes">
-        <TabsList className="grid w-full grid-cols-5 sm:w-auto">
+        <TabsList className="grid w-full grid-cols-3 sm:grid-cols-6">
           <TabsTrigger value="episodes" className="gap-1.5">
             <FilmIcon className="size-3.5" /> Épisodes
-            <Badge count={detail.episodes.length} />
+            <Badge count={detail.episodes.flatMap((e) => e.scenes).length} />
           </TabsTrigger>
           <TabsTrigger value="characters" className="gap-1.5">
             <Users className="size-3.5" /> Personnages
@@ -87,6 +85,10 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
           <TabsTrigger value="locations" className="gap-1.5">
             <MapPin className="size-3.5" /> Lieux
             <Badge count={detail.locations.length} />
+          </TabsTrigger>
+          <TabsTrigger value="videos" className="gap-1.5">
+            <Video className="size-3.5" /> Vidéos
+            <Badge count={detail.videoCatalog.length} />
           </TabsTrigger>
           <TabsTrigger value="continue" className="gap-1.5">
             <PlusCircle className="size-3.5" /> Continuer
@@ -121,6 +123,25 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
             onPatch={patchLocation}
             onCreate={addLocation}
           />
+        </TabsContent>
+
+        <TabsContent value="videos" className="mt-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Catalogue vidéo</CardTitle>
+              <p className="text-xs text-muted-foreground">
+                Tous les clips générés pour ce projet, du plus récent au plus
+                ancien. Ouvre la scène pour en faire la version active ou
+                re-animer.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <ProjectVideoCatalogPanel
+                projectId={detail.project.id}
+                entries={detail.videoCatalog}
+              />
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="continue" className="mt-4">

@@ -581,6 +581,57 @@ export type Database = {
           },
         ]
       }
+      scene_video_generations: {
+        Row: {
+          created_at: string
+          duration_seconds: number | null
+          id: string
+          owner_id: string | null
+          scene_id: string
+          series_id: string
+          video_job_id: string | null
+          video_provider: string | null
+          video_url: string
+        }
+        Insert: {
+          created_at?: string
+          duration_seconds?: number | null
+          id?: string
+          owner_id?: string | null
+          scene_id: string
+          series_id: string
+          video_job_id?: string | null
+          video_provider?: string | null
+          video_url: string
+        }
+        Update: {
+          created_at?: string
+          duration_seconds?: number | null
+          id?: string
+          owner_id?: string | null
+          scene_id?: string
+          series_id?: string
+          video_job_id?: string | null
+          video_provider?: string | null
+          video_url?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scene_video_generations_scene_id_fkey"
+            columns: ["scene_id"]
+            isOneToOne: false
+            referencedRelation: "scenes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scene_video_generations_series_id_fkey"
+            columns: ["series_id"]
+            isOneToOne: false
+            referencedRelation: "series"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       series: {
         Row: {
           created_at: string

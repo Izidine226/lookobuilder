@@ -5,12 +5,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
 import {
   animateSceneAction,
+  applySceneVideoGenerationAction,
+  deleteSceneVideoGenerationAction,
   generateActionPlanAction,
   pollSceneVideoAction,
   setSceneVideoTrimAction,
   splitSceneAction,
   updateSceneAction,
   type SceneEditViewVideoState,
+  type SceneVideoGenerationItem,
 } from '@/data/user/scenes';
 import { listVideoProvidersAction } from '@/data/user/animate-shot';
 
@@ -56,6 +59,7 @@ import {
   Scissors,
   Sparkles,
   Square,
+  Trash2,
   Wand2,
 } from 'lucide-react';
 import { VideoTrimDialog } from './VideoTrimDialog';
@@ -113,6 +117,8 @@ interface SceneVideoPanelProps {
    *  only POST the patch when the user actually edits a beat. */
   initialOpeningBeatSeconds: number;
   initialClosingBeatSeconds: number;
+  /** Finished clips for this scene (newest first) — history + catalog source. */
+  initialVideoGenerations: SceneVideoGenerationItem[];
 }
 
 /**
@@ -162,6 +168,7 @@ export function SceneVideoPanel({
   onClosingBeatChange,
   initialOpeningBeatSeconds,
   initialClosingBeatSeconds,
+  initialVideoGenerations,
 }: SceneVideoPanelProps) {
   const [briefOpen, setBriefOpen] = useState(false);
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
@@ -225,7 +232,13 @@ export function SceneVideoPanel({
   };
   const [video, setVideo] = useState(initialVideo);
   const [videoLanguage, setVideoLanguage] = useState(initialVideo.language);
+  const [generations, setGenerations] = useState(initialVideoGenerations);
+  const [genBusyId, setGenBusyId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setGenerations(initialVideoGenerations);
+  }, [initialVideoGenerations]);
 
   // Persisted trim window. Local copy is updated on save (via the dialog)
   // so the inline player can clamp playback without a full reload.
@@ -453,13 +466,21 @@ export function SceneVideoPanel({
     onTick: async () => {
       const res = await pollSceneVideoAction({ sceneId });
       if (res?.data) {
-        setVideo((prev) => ({
-          ...prev,
-          status: res.data.status,
-          url: res.data.videoUrl ?? prev.url,
-          jobId: res.data.jobId ?? prev.jobId,
-          error: res.data.error ?? prev.error,
-        }));
+        let becameReady = false;
+        setVideo((prev) => {
+          becameReady =
+            res.data!.status === 'ready' &&
+            Boolean(res.data!.videoUrl) &&
+            (prev.status === 'queued' || prev.status === 'processing');
+          return {
+            ...prev,
+            status: res.data!.status,
+            url: res.data!.videoUrl ?? prev.url,
+            jobId: res.data!.jobId ?? prev.jobId,
+            error: res.data!.error ?? prev.error,
+          };
+        });
+        if (becameReady) router.refresh();
       }
     },
     onError: (err) => {
@@ -522,6 +543,7 @@ export function SceneVideoPanel({
           toast.error(res.data.error ?? 'Erreur lors de la génération.');
         } else if (res.data.status === 'ready') {
           toast.success('Vidéo prête');
+          router.refresh();
         } else {
           toast.success(
             'Animation lancée — la vidéo arrive dans ~1 min.',
@@ -1038,6 +1060,131 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
             Encodage en cours… on poll toutes les 6 s.
           </div>
         ) : null}
+
+        {generations.length > 0 && (
+          <div className="space-y-2 rounded-md border bg-muted/10 p-3">
+            <p className="text-xs font-medium">Historique des rendus</p>
+            <p className="text-[10px] text-muted-foreground">
+              Réactive un clip pour le remettre sur la scène. Les entrées sont
+              aussi listées dans le catalogue du projet.
+            </p>
+            <div className="flex max-h-[320px] flex-col gap-3 overflow-y-auto pr-1">
+              {generations.map((g) => {
+                const isActive =
+                  video.status === 'ready' && video.url === g.videoUrl;
+                return (
+                  <div
+                    key={g.id}
+                    className={cn(
+                      'flex flex-col gap-2 rounded-md border bg-background/80 p-2 sm:flex-row sm:items-stretch',
+                      isActive && 'ring-2 ring-primary/50',
+                    )}
+                  >
+                    <video
+                      src={g.videoUrl}
+                      controls
+                      playsInline
+                      className="mx-auto aspect-[9/16] w-full max-w-[140px] shrink-0 rounded bg-black object-contain"
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col justify-between gap-2 text-[11px]">
+                      <div className="text-muted-foreground">
+                        {new Date(g.createdAt).toLocaleString('fr-FR')}
+                        {g.provider ? ` · ${g.provider}` : ''}
+                        {g.durationSeconds != null ? ` · ${g.durationSeconds}s` : ''}
+                        {isActive ? (
+                          <span className="ml-2 font-medium text-primary">
+                            (actif)
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 text-[11px]"
+                          disabled={genBusyId !== null || isActive}
+                          onClick={async () => {
+                            setGenBusyId(g.id);
+                            try {
+                              const res = await applySceneVideoGenerationAction({
+                                generationId: g.id,
+                                sceneId,
+                                projectId,
+                              });
+                              if (res?.serverError) {
+                                toast.error(res.serverError);
+                                return;
+                              }
+                              setVideo((prev) => ({
+                                ...prev,
+                                status: 'ready',
+                                url: g.videoUrl,
+                                provider: g.provider,
+                                jobId: g.jobId,
+                                error: null,
+                                durationSeconds: g.durationSeconds,
+                              }));
+                              toast.success('Clip activé sur la scène');
+                              router.refresh();
+                            } catch (err) {
+                              toast.error(
+                                err instanceof Error ? err.message : 'Échec',
+                              );
+                            } finally {
+                              setGenBusyId(null);
+                            }
+                          }}
+                        >
+                          {genBusyId === g.id ? (
+                            <Spinner className="mr-1 size-3" />
+                          ) : null}
+                          Activer
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-destructive hover:text-destructive"
+                          disabled={genBusyId !== null}
+                          title="Supprimer de l&apos;historique"
+                          onClick={async () => {
+                            setGenBusyId(g.id);
+                            try {
+                              const res = await deleteSceneVideoGenerationAction(
+                                {
+                                  generationId: g.id,
+                                  projectId,
+                                },
+                              );
+                              if (res?.serverError) {
+                                toast.error(res.serverError);
+                                return;
+                              }
+                              setGenerations((prev) =>
+                                prev.filter((x) => x.id !== g.id),
+                              );
+                              toast.success('Rendu retiré');
+                              router.refresh();
+                            } catch (err) {
+                              toast.error(
+                                err instanceof Error ? err.message : 'Échec',
+                              );
+                            } finally {
+                              setGenBusyId(null);
+                            }
+                          }}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <p className="text-[10px] text-muted-foreground">
           {video.provider ? `Fournisseur : ${video.provider}` : 'Provider par défaut'}

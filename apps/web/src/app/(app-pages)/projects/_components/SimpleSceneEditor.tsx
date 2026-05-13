@@ -1059,6 +1059,7 @@ Paul lève les yeux de son livre."
           compiledAction={omni.compiled.action}
           compiledActionPlan={omni.compiled.actionPlan}
           previousSceneId={prevScene?.id ?? null}
+          initialVideoGenerations={view.videoGenerations}
         />
       </div>
 

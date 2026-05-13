@@ -95,6 +95,16 @@ export interface SceneEditViewVideoState {
   trimEnd: number | null;
 }
 
+/** One finished clip in the per-scene history + project-wide catalog. */
+export interface SceneVideoGenerationItem {
+  id: string;
+  videoUrl: string;
+  provider: string | null;
+  jobId: string | null;
+  durationSeconds: number | null;
+  createdAt: string;
+}
+
 export type SceneImageStatus = "idle" | "generating" | "ready" | "error";
 
 export interface SceneImageVariant {
@@ -168,6 +178,8 @@ export interface SceneEditView {
   endImage: SceneEditViewImageState;
   /** Video state — drives the Vidéo panel (Phase 2 / Kling). */
   video: SceneEditViewVideoState;
+  /** Prior renders for this scene (newest first). */
+  videoGenerations: SceneVideoGenerationItem[];
 }
 
 const FRAME_COLS = {
@@ -288,7 +300,7 @@ export async function getSceneEditView(
   // Fetch the project's character + location catalogs so the editor can
   // surface them via @-mention autocomplete and the library panel.
   // Also fetch sibling scenes in the same episode for prev/next navigation.
-  const [charsRes, locsRes, episodeScenesRes] = await Promise.all([
+  const [charsRes, locsRes, episodeScenesRes, videoGenRes] = await Promise.all([
     supabase
       .from("characters")
       // biome-ignore lint/suspicious/noExplicitAny: image_url + kling_element_id not yet in narrow type
@@ -320,6 +332,14 @@ export async function getSceneEditView(
       // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
       .order("order_index" as any, { ascending: true })
       .order("created_at", { ascending: true }),
+    supabase
+      .from("scene_video_generations")
+      .select(
+        "id, video_url, video_provider, video_job_id, duration_seconds, created_at",
+      )
+      .eq("scene_id", sceneId)
+      .order("created_at", { ascending: false })
+      .limit(80),
   ]);
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped row mapping
@@ -377,6 +397,26 @@ export async function getSceneEditView(
     klingElementId: l.kling_element_id ? String(l.kling_element_id) : null,
   }));
 
+  if (videoGenRes.error) throw new Error(videoGenRes.error.message);
+  const videoGenerations: SceneVideoGenerationItem[] = (
+    (videoGenRes.data ?? []) as Array<{
+      id: string;
+      video_url: string;
+      video_provider: string | null;
+      video_job_id: string | null;
+      duration_seconds: number | null;
+      created_at: string;
+    }>
+  ).map((g) => ({
+    id: g.id,
+    videoUrl: g.video_url,
+    provider: g.video_provider,
+    jobId: g.video_job_id,
+    durationSeconds:
+      typeof g.duration_seconds === "number" ? g.duration_seconds : null,
+    createdAt: g.created_at,
+  }));
+
   return {
     projectId: row.series_id,
     projectStyle: row.series?.style ?? "natural",
@@ -416,6 +456,7 @@ export async function getSceneEditView(
           ? null
           : Number(row.video_end_seconds),
     },
+    videoGenerations,
   };
 }
 
@@ -3256,9 +3297,21 @@ export const animateSceneAction = authActionClient
       video_error: result.error ?? null,
     });
 
+    if (result.status === "ready" && result.videoUrl) {
+      await recordSceneVideoGeneration(supabase, {
+        sceneId: parsedInput.sceneId,
+        seriesId: scene.series_id as string,
+        videoUrl: result.videoUrl,
+        videoProvider: result.provider ?? null,
+        videoJobId: result.jobId ?? null,
+        durationSeconds: parsedInput.durationSeconds ?? 5,
+      });
+    }
+
     revalidatePath(
       `/projects/${scene.series_id}/scenes/${parsedInput.sceneId}`,
     );
+    revalidatePath(`/projects/${scene.series_id}`);
     return result;
   });
 
@@ -3500,6 +3553,16 @@ export const animateEpisodeAction = authActionClient
               video_url: result.videoUrl ?? null,
               video_error: result.error ?? null,
             });
+            if (result.status === "ready" && result.videoUrl) {
+              await recordSceneVideoGeneration(supabase, {
+                sceneId: scene.id,
+                seriesId: projectId,
+                videoUrl: result.videoUrl,
+                videoProvider: result.provider ?? null,
+                videoJobId: result.jobId ?? null,
+                durationSeconds: duration,
+              });
+            }
             queued.push({ sceneId: scene.id, jobId: result.jobId ?? null });
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Erreur inconnue";
@@ -3530,7 +3593,7 @@ export const pollSceneVideoAction = authActionClient
       .from("scenes")
       // biome-ignore lint/suspicious/noExplicitAny: video cols
       .select(
-        "video_provider, video_job_id, video_status, video_url, video_error, series_id" as any,
+        "video_provider, video_job_id, video_status, video_url, video_error, series_id, video_duration_seconds" as any,
       )
       .eq("id", parsedInput.sceneId)
       .maybeSingle();
@@ -3586,8 +3649,122 @@ export const pollSceneVideoAction = authActionClient
       video_error: result.error ?? null,
     });
 
+    if (result.status === "ready" && result.videoUrl) {
+      const durRaw = r.video_duration_seconds;
+      const dur =
+        durRaw === null || durRaw === undefined
+          ? null
+          : Number(durRaw);
+      await recordSceneVideoGeneration(supabase, {
+        sceneId: parsedInput.sceneId,
+        seriesId: r.series_id as string,
+        videoUrl: result.videoUrl,
+        videoProvider: r.video_provider ?? null,
+        videoJobId: r.video_job_id ?? null,
+        durationSeconds: Number.isFinite(dur as number) ? (dur as number) : null,
+      });
+    }
+
     return result;
   });
+
+export const applySceneVideoGenerationAction = authActionClient
+  .schema(
+    z.object({
+      generationId: z.string().uuid(),
+      sceneId: z.string().uuid(),
+      projectId: z.string().uuid(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    const { data: gen, error: gErr } = await supabase
+      .from("scene_video_generations")
+      .select(
+        "id, scene_id, series_id, video_url, video_provider, video_job_id, duration_seconds",
+      )
+      .eq("id", parsedInput.generationId)
+      .maybeSingle();
+    if (gErr) throw new Error(gErr.message);
+    if (!gen) throw new Error("Génération introuvable.");
+    if (gen.scene_id !== parsedInput.sceneId) {
+      throw new Error("Cette vidéo n'appartient pas à cette scène.");
+    }
+    if (gen.series_id !== parsedInput.projectId) {
+      throw new Error("Projet incorrect.");
+    }
+
+    const ds = gen.duration_seconds;
+    await updateSceneVideo(supabase, parsedInput.sceneId, {
+      video_status: "ready",
+      video_url: gen.video_url,
+      video_provider: gen.video_provider,
+      video_job_id: gen.video_job_id,
+      video_error: null,
+      video_duration_seconds:
+        ds === null || ds === undefined ? null : Number(ds),
+    });
+    revalidatePath(`/projects/${parsedInput.projectId}`);
+    revalidatePath(
+      `/projects/${parsedInput.projectId}/scenes/${parsedInput.sceneId}`,
+    );
+    return { ok: true as const };
+  });
+
+export const deleteSceneVideoGenerationAction = authActionClient
+  .schema(
+    z.object({
+      generationId: z.string().uuid(),
+      projectId: z.string().uuid(),
+    }),
+  )
+  .action(async ({ parsedInput }) => {
+    const supabase = await createSupabaseClient();
+    const { data: gen, error: gErr } = await supabase
+      .from("scene_video_generations")
+      .select("id, series_id, scene_id")
+      .eq("id", parsedInput.generationId)
+      .maybeSingle();
+    if (gErr) throw new Error(gErr.message);
+    if (!gen) throw new Error("Génération introuvable.");
+    if (gen.series_id !== parsedInput.projectId) {
+      throw new Error("Projet incorrect.");
+    }
+    const { error } = await supabase
+      .from("scene_video_generations")
+      .delete()
+      .eq("id", parsedInput.generationId);
+    if (error) throw new Error(error.message);
+    revalidatePath(`/projects/${parsedInput.projectId}`);
+    revalidatePath(
+      `/projects/${parsedInput.projectId}/scenes/${gen.scene_id}`,
+    );
+    return { ok: true as const };
+  });
+
+async function recordSceneVideoGeneration(
+  supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
+  input: {
+    sceneId: string;
+    seriesId: string;
+    videoUrl: string;
+    videoProvider: string | null;
+    videoJobId: string | null;
+    durationSeconds: number | null;
+  },
+): Promise<void> {
+  const { error } = await supabase.from("scene_video_generations").insert({
+    scene_id: input.sceneId,
+    series_id: input.seriesId,
+    video_url: input.videoUrl,
+    video_provider: input.videoProvider,
+    video_job_id: input.videoJobId,
+    duration_seconds: input.durationSeconds,
+  });
+  if (error) {
+    throw new Error(`scene_video_generations insert: ${error.message}`);
+  }
+}
 
 async function updateSceneVideo(
   supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
