@@ -1913,7 +1913,7 @@ export const enhanceImagePromptAction = authActionClient
       userPrompt: z.string().max(4_000).default(""),
     }),
   )
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
 
     const { data: row, error } = await supabase

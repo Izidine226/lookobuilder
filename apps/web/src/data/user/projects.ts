@@ -801,7 +801,7 @@ export const describeCharacterAction = authActionClient
       name: z.string(),
     }),
   )
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const { GeminiCharacterDescriber } = await import(
       '../../app/(app-pages)/projects/_domain/providers/gemini-character-describer'
     );
