@@ -16,7 +16,14 @@ import {
   InsufficientCreditsError,
 } from "@/lib/credits/credit-service";
 import { inngest } from "@/lib/inngest/client";
-import { estimateVideoCost } from "@/lib/inngest/pricing";
+import {
+  commitHold,
+  refundHold,
+} from "@/lib/credits/credit-service";
+import {
+  estimateImageCost,
+  estimateVideoCost,
+} from "@/lib/inngest/pricing";
 import { logger, newTraceId } from "@/lib/logging/logger";
 import { createSupabaseClient } from "@/supabase-clients/server";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -1846,6 +1853,41 @@ export const generateSceneImagesAction = authActionClient
       seriesId: scene.series_id ?? null,
       frame: parsedInput.frame,
     });
+
+    // Pre-flight credit hold for the batch. Nano Banana Pro charges
+    // per image — hold count × per-image cost up-front. On success
+    // we commit; on failure we refund 100%. Mirrors the video flow.
+    const imageModel = "gemini-3-pro-image-preview";
+    const perImageUsd = estimateImageCost(imageModel) ?? 0;
+    const batchUsd = Number((perImageUsd * parsedInput.count).toFixed(6));
+    let imageHoldTxId: string | undefined;
+    try {
+      const hold = await holdCredits({
+        user_id: ctx.userId,
+        operation: "image_gen",
+        provider_cost_usd: batchUsd,
+        provider: imageModel,
+        model: imageModel,
+        ref_kind: "scene",
+        ref_id: parsedInput.sceneId,
+        description: `Generate scene image (${parsedInput.count}× ${imageModel})`,
+        metadata: {
+          frame: parsedInput.frame,
+          count: parsedInput.count,
+        },
+      });
+      imageHoldTxId = hold.tx_id;
+    } catch (err) {
+      if (err instanceof InsufficientCreditsError) {
+        await updateSceneImage(supabase, parsedInput.sceneId, {
+          [cols.status]: "error",
+          [cols.error]: err.message,
+        });
+        throw new Error(err.message);
+      }
+      throw err;
+    }
+
     let outputs;
     try {
       outputs = await Promise.all(
@@ -1864,7 +1906,30 @@ export const generateSceneImagesAction = authActionClient
         [cols.status]: "error",
         [cols.error]: msg,
       });
+      if (imageHoldTxId) {
+        await refundHold({
+          user_id: ctx.userId,
+          hold_tx_id: imageHoldTxId,
+          reason: `Refund: scene image gen failed (${msg.slice(0, 200)})`,
+          metadata: { scene_id: parsedInput.sceneId, model: imageModel },
+        }).catch((e) => console.error("[refund-hold] image", e));
+      }
       throw new Error(msg);
+    }
+
+    if (imageHoldTxId) {
+      await commitHold({
+        user_id: ctx.userId,
+        hold_tx_id: imageHoldTxId,
+        actual_usd_cost: batchUsd,
+        operation: "image_gen",
+        description: `Settle hold for scene image gen ${parsedInput.sceneId}`,
+        metadata: {
+          scene_id: parsedInput.sceneId,
+          model: imageModel,
+          count: parsedInput.count,
+        },
+      }).catch((e) => console.error("[commit-hold] image", e));
     }
 
     // 7. Persist variants — append to keep older drafts available.
