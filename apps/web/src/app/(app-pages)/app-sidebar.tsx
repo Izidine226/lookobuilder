@@ -6,6 +6,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from '@/components/ui/sidebar';
+import { isAdmin } from '@/lib/auth/admin';
 import { getCachedLoggedInVerifiedSupabaseUser } from '@/rsc-data/supabase';
 import Link from 'next/link';
 import { Suspense } from 'react';
@@ -100,7 +101,8 @@ async function SidebarHeaderContent() {
 
 async function SidebarContentWrapper() {
   const { user } = await getCachedLoggedInVerifiedSupabaseUser();
-  return <AppSidebarContent user={user} />
+  const { ok: isAdminUser } = await isAdmin();
+  return <AppSidebarContent user={user} isAdmin={isAdminUser} />
 }
 
 

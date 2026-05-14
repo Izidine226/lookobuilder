@@ -17,6 +17,10 @@
 import 'server-only';
 
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  callGatewayChat,
+  toDataUrl,
+} from '@/lib/credits/gateway-chat';
 import type {
   EnhancePromptInput,
   EnhancePromptOutput,
@@ -25,15 +29,35 @@ import type {
 
 const MODEL = 'gemini-2.5-pro';
 
+/**
+ * Optional injection: when a LiteLLM key is provided at construct
+ * time, the enhancer routes the call through our gateway (so spend is
+ * tracked in `credit_transactions` via the cron sync). Without a key,
+ * it falls back to the direct Gemini SDK — useful for cron / admin
+ * scripts that don't act on behalf of a user.
+ */
+export type GeminiPromptEnhancerOptions = {
+  litellmKey?: string | null;
+  /** Stored as request metadata for spend attribution. */
+  userId?: string | null;
+};
+
 export class GeminiPromptEnhancer implements PromptEnhancer {
   readonly id = 'gemini-2-5-pro';
   readonly label = 'Gemini 2.5 Pro (vision)';
 
+  constructor(private readonly options: GeminiPromptEnhancerOptions = {}) {}
+
   isConfigured(): boolean {
-    return Boolean(process.env.GEMINI_API_KEY);
+    return Boolean(process.env.GEMINI_API_KEY) || Boolean(this.options.litellmKey);
   }
 
   async enhance(input: EnhancePromptInput): Promise<EnhancePromptOutput> {
+    // Gateway path takes precedence when a user key is available.
+    if (this.options.litellmKey && process.env.LITELLM_GATEWAY_URL) {
+      return this.enhanceViaGateway(input);
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY manquant — amélioration impossible.');
@@ -166,6 +190,134 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
 
     return parsed;
   }
+
+  /**
+   * Same prompt + schema as the SDK path, expressed as OpenAI-compat
+   * messages. Routed through our LiteLLM gateway so spend lands in the
+   * `LiteLLM_SpendLogs` table and gets reconciled into our ledger.
+   */
+  private async enhanceViaGateway(
+    input: EnhancePromptInput,
+  ): Promise<EnhancePromptOutput> {
+    const dataUrl = await toDataUrl(input.imageUrl);
+    if (!dataUrl) {
+      throw new Error('Image source illisible — impossible de l\'analyser.');
+    }
+    const { systemInstruction, userText } = buildPromptText(input);
+
+    const res = await callGatewayChat({
+      litellmKey: this.options.litellmKey as string,
+      metadata: {
+        looko_user_id: this.options.userId ?? null,
+        feature: 'enhance_prompt',
+      },
+      request: {
+        model: MODEL,
+        temperature: 0.4,
+        messages: [
+          { role: 'system', content: systemInstruction },
+          {
+            role: 'user',
+            content: [
+              { type: 'image_url', image_url: { url: dataUrl } },
+              { type: 'text', text: userText },
+            ],
+          },
+        ],
+        json_schema: {
+          name: 'EnhancePromptOutput',
+          strict: true,
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['enhancedPrompt'],
+            properties: {
+              enhancedPrompt: { type: 'string' },
+              blocking: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  characters: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['name', 'position', 'depth', 'pose'],
+                      properties: {
+                        name: { type: 'string' },
+                        position: { type: 'string' },
+                        depth: { type: 'string' },
+                        pose: { type: 'string' },
+                      },
+                    },
+                  },
+                  framing: { type: 'string' },
+                  lighting: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const text = res.choices[0]?.message?.content ?? '';
+    let parsed: EnhancePromptOutput;
+    try {
+      parsed = JSON.parse(text) as EnhancePromptOutput;
+    } catch {
+      throw new Error('Réponse non-JSON du modèle (gateway).');
+    }
+    if (!parsed.enhancedPrompt?.trim()) {
+      throw new Error('Le modèle n\'a pas retourné de prompt amélioré.');
+    }
+    return parsed;
+  }
+}
+
+/**
+ * Reused by both the SDK path (above, inline) and the gateway path
+ * (`enhanceViaGateway`). Pulled out so the system prompt stays in one
+ * place.
+ */
+function buildPromptText(input: EnhancePromptInput): {
+  systemInstruction: string;
+  userText: string;
+} {
+  const castClause = input.knownCharacterNames.length
+    ? `Cast disponible (n'utilise QUE ces noms, en @mention) : ${input.knownCharacterNames
+        .map((n) => `@${n}`)
+        .join(', ')}.`
+    : 'Aucun personnage nommé n\'est attaché au projet — décris les sujets génériquement ("l\'homme à gauche", "la femme au centre").';
+  const frameClause =
+    input.frame === 'start'
+      ? 'Tu écris le prompt pour l\'IMAGE DE DÉPART de la scène — la posture / placement INITIAL des personnages, leur cadrage, l\'ambiance.'
+      : 'Tu écris le prompt pour l\'IMAGE D\'ARRIVÉE de la scène — l\'image fournie est le DÉPART (ancrage de continuité). Décris ce que les personnages FONT À LA FIN.';
+  const systemInstruction = [
+    'Tu es directeur de la photo + script-supervisor. Tu analyses une image de référence et tu réécris le prompt utilisateur en prompt explicitement positionné.',
+    '',
+    '=== Mission ===',
+    '1) Lis le blocking de l\'image fournie : qui est où, posture, cadrage, lumière.',
+    '2) Lis l\'intention de l\'utilisateur dans son prompt brut.',
+    '3) Réécris UN SEUL prompt qui combine les deux.',
+    '',
+    '=== Règles ===',
+    `  • ${castClause}`,
+    '  • Garde le style placeholder du textarea : court, virgules, fragments descriptifs.',
+    '  • Toujours en français.',
+    '  • Si le prompt utilisateur est vide, drafte depuis l\'image seule.',
+    '  • L\'INTENTION DE L\'UTILISATEUR PRIME en cas de contradiction.',
+    `  • ${frameClause}`,
+    '',
+    'Retourne strictement le JSON décrit par le schéma.',
+  ].join('\n');
+  const userText = [
+    'Image ci-dessus : référence visuelle à analyser.',
+    '',
+    'Prompt utilisateur (à améliorer) :',
+    input.userPrompt.trim() || '(vide — drafte depuis zéro)',
+  ].join('\n');
+  return { systemInstruction, userText };
 }
 
 async function toInlineData(

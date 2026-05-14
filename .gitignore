@@ -1,5 +1,7 @@
 .env.local
 .env.*.local
+# infra (gateway) runtime env — contains provider keys + master/webhook secrets
+infra/gateway/.env
 node_modules
 tsconfig.tsbuildinfo
 .turbo/

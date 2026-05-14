@@ -1,0 +1,72 @@
+# LiteLLM Proxy config.
+#
+# - `model_list`: every model the proxy will accept. The LEFT side
+#   (`model_name`) is what callers ask for; the RIGHT side
+#   (`litellm_params.model`) is the upstream provider routing.
+# - Spend is metered automatically. After each call the proxy POSTs to
+#   the webhook configured below — that's where our Supabase ledger gets
+#   updated.
+#
+# Tuning:
+#   - Add a model:    drop a new entry under `model_list`.
+#   - Change pricing: LiteLLM ships its own model_cost_map. Override per
+#     entry with `input_cost_per_token` / `output_cost_per_token` if your
+#     contract differs from the public rates.
+#   - Per-model budget: add `tpm`/`rpm` limits on the litellm_params.
+
+model_list:
+  # ─── Gemini text ────────────────────────────────────────────────────
+  - model_name: gemini-2.5-pro
+    litellm_params:
+      model: gemini/gemini-2.5-pro
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: gemini-2.5-flash
+    litellm_params:
+      model: gemini/gemini-2.5-flash
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: gemini-3-pro
+    litellm_params:
+      model: gemini/gemini-3-pro
+      api_key: os.environ/GEMINI_API_KEY
+
+  # ─── OpenAI (already in your env) ───────────────────────────────────
+  - model_name: gpt-4o-mini
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+
+  # ─── xAI Grok (text — Imagine video stays in our Inngest worker) ────
+  - model_name: grok-2
+    litellm_params:
+      model: xai/grok-2
+      api_key: os.environ/XAI_API_KEY
+      api_base: os.environ/XAI_BASE_URL
+
+# ──────────────────────────────────────────────────────────────────────
+# Proxy-wide settings
+# ──────────────────────────────────────────────────────────────────────
+
+general_settings:
+  # Admin token used to mint user keys (POST /key/generate). Keep secret.
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+  # The proxy's own Postgres (separate from Supabase). Stores keys,
+  # budgets, spend logs.
+  database_url: os.environ/DATABASE_URL
+
+  # Tighten this in prod once you have observability.
+  alerting: ["webhook"]
+
+litellm_settings:
+  # Hit the webhook on success AND failure so our ledger stays accurate.
+  success_callback: ["webhook"]
+  failure_callback: ["webhook"]
+  callback_vars:
+    webhook_url: os.environ/LOOKO_WEBHOOK_URL
+    webhook_headers:
+      x-litellm-webhook-secret: os.environ/LITELLM_WEBHOOK_SECRET
+
+  # Drop verbose request bodies from logs in prod.
+  drop_params: True

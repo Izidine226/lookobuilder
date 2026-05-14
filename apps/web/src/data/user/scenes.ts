@@ -1892,7 +1892,8 @@ export const generateSceneImagesAction = authActionClient
 // place from one frame to the next.
 // ---------------------------------------------------------------------------
 
-const promptEnhancer: PromptEnhancer = new GeminiPromptEnhancer();
+// Per-call instantiation (with the user's LiteLLM key) replaces a
+// shared singleton — see enhanceImagePromptAction below.
 
 export const enhanceImagePromptAction = authActionClient
   .schema(
@@ -1942,6 +1943,25 @@ export const enhanceImagePromptAction = authActionClient
       .map((c) => (c as { name: string | null }).name)
       .filter((n): n is string => Boolean(n));
 
+    // Mint/fetch the user's LiteLLM virtual key so the call gets routed
+    // through the gateway and the cron sync attributes the spend back
+    // to them. Best-effort — falls back to direct SDK if the gateway
+    // isn't configured (e.g. local dev without docker compose up).
+    let litellmKey: string | null = null;
+    try {
+      const { ensureLiteLlmKey } = await import("@/lib/credits/litellm-keys");
+      const provisioned = await ensureLiteLlmKey(ctx.userId);
+      litellmKey = provisioned.litellm_key;
+    } catch (err) {
+      console.warn(
+        "[enhanceImagePromptAction] LiteLLM key unavailable, using SDK:",
+        err,
+      );
+    }
+    const promptEnhancer: PromptEnhancer = new GeminiPromptEnhancer({
+      litellmKey,
+      userId: ctx.userId,
+    });
     const result = await promptEnhancer.enhance({
       imageUrl: anchor,
       userPrompt: parsedInput.userPrompt,
