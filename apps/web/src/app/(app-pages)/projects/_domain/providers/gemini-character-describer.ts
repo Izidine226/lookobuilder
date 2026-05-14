@@ -8,6 +8,8 @@ import 'server-only';
 import { GoogleGenAI, Type } from '@google/genai';
 import { callGatewayChat, toDataUrl } from '@/lib/credits/gateway-chat';
 import { timed } from '@/lib/logging/logger';
+import { estimateTextCost } from '@/lib/inngest/pricing';
+import { recordUsage } from '@/lib/inngest/usage-tracker';
 import type {
   CharacterVisualDescriber,
   DescribeCharacterInput,
@@ -33,6 +35,7 @@ export class GeminiCharacterDescriber implements CharacterVisualDescriber {
   constructor(private readonly options: GeminiCharacterDescriberOptions = {}) {}
 
   async describe(input: DescribeCharacterInput): Promise<DescribeCharacterOutput> {
+    const path = this.options.litellmKey && process.env.LITELLM_GATEWAY_URL ? 'gateway' : 'sdk';
     const logCtx = {
       source: 'provider' as const,
       provider: 'gemini',
@@ -41,23 +44,65 @@ export class GeminiCharacterDescriber implements CharacterVisualDescriber {
       metadata: {
         target_kind: input.kind ?? 'character',
         target_id: this.options.targetId ?? null,
-        path: this.options.litellmKey && process.env.LITELLM_GATEWAY_URL ? 'gateway' : 'sdk',
+        path,
         trace_id: this.options.traceId ?? null,
       },
     };
-    if (this.options.litellmKey && process.env.LITELLM_GATEWAY_URL) {
-      return timed(
-        { ...logCtx, event: 'provider.describer.gateway' },
-        () => this.describeViaGateway(input),
-      );
+    try {
+      const { result, tokensInput, tokensOutput } = path === 'gateway'
+        ? await timed(
+            { ...logCtx, event: 'provider.describer.gateway' },
+            () => this.describeViaGateway(input),
+          )
+        : await timed(
+            { ...logCtx, event: 'provider.describer.sdk' },
+            () => this.describeViaSdk(input),
+          );
+      if (this.options.userId) {
+        await recordUsage({
+          user_id: this.options.userId,
+          provider: 'gemini',
+          model: MODEL,
+          operation: 'describe',
+          cost_usd: estimateTextCost(MODEL, tokensInput, tokensOutput) ?? null,
+          tokens_input: tokensInput,
+          tokens_output: tokensOutput,
+          status: 'success',
+          metadata: {
+            target_kind: input.kind ?? 'character',
+            target_id: this.options.targetId ?? null,
+            path,
+            trace_id: this.options.traceId ?? null,
+          },
+        });
+      }
+      return result;
+    } catch (err) {
+      if (this.options.userId) {
+        await recordUsage({
+          user_id: this.options.userId,
+          provider: 'gemini',
+          model: MODEL,
+          operation: 'describe',
+          status: 'error',
+          error_message: err instanceof Error ? err.message : String(err),
+          metadata: {
+            target_kind: input.kind ?? 'character',
+            target_id: this.options.targetId ?? null,
+            path,
+            trace_id: this.options.traceId ?? null,
+          },
+        });
+      }
+      throw err;
     }
-    return timed(
-      { ...logCtx, event: 'provider.describer.sdk' },
-      () => this.describeViaSdk(input),
-    );
   }
 
-  private async describeViaSdk(input: DescribeCharacterInput): Promise<DescribeCharacterOutput> {
+  private async describeViaSdk(input: DescribeCharacterInput): Promise<{
+    result: DescribeCharacterOutput;
+    tokensInput: number;
+    tokensOutput: number;
+  }> {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY manquant.');
@@ -118,11 +163,13 @@ export class GeminiCharacterDescriber implements CharacterVisualDescriber {
       const parsed = JSON.parse(text) as DescribeCharacterOutput;
       if (!parsed.descriptor) throw new Error('Description manquante.');
 
+      const usage = (response as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
       return {
-        // Clean up: ensure it doesn't start with "the" if we want to prepend it later,
-        // but the prompt asked for "the ...", so we keep it or strip it.
-        // Let's strip the leading "the " to be more flexible in building sentences.
-        descriptor: parsed.descriptor.replace(/^the\s+/i, '').trim(),
+        result: {
+          descriptor: parsed.descriptor.replace(/^the\s+/i, '').trim(),
+        },
+        tokensInput: usage?.promptTokenCount ?? 0,
+        tokensOutput: usage?.candidatesTokenCount ?? 0,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'erreur inconnue';
@@ -132,7 +179,11 @@ export class GeminiCharacterDescriber implements CharacterVisualDescriber {
 
   private async describeViaGateway(
     input: DescribeCharacterInput,
-  ): Promise<DescribeCharacterOutput> {
+  ): Promise<{
+    result: DescribeCharacterOutput;
+    tokensInput: number;
+    tokensOutput: number;
+  }> {
     const dataUrl = await toDataUrl(input.imageUrl);
     if (!dataUrl) throw new Error('Image source illisible.');
 
@@ -189,7 +240,11 @@ export class GeminiCharacterDescriber implements CharacterVisualDescriber {
     const text = res.choices[0]?.message?.content ?? '';
     const parsed = JSON.parse(text) as DescribeCharacterOutput;
     if (!parsed.descriptor) throw new Error('Description manquante (gateway).');
-    return { descriptor: parsed.descriptor.replace(/^the\s+/i, '').trim() };
+    return {
+      result: { descriptor: parsed.descriptor.replace(/^the\s+/i, '').trim() },
+      tokensInput: res.usage?.prompt_tokens ?? 0,
+      tokensOutput: res.usage?.completion_tokens ?? 0,
+    };
   }
 }
 

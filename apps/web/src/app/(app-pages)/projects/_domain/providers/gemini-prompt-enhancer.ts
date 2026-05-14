@@ -22,6 +22,8 @@ import {
   toDataUrl,
 } from '@/lib/credits/gateway-chat';
 import { timed } from '@/lib/logging/logger';
+import { estimateTextCost } from '@/lib/inngest/pricing';
+import { recordUsage } from '@/lib/inngest/usage-tracker';
 import type {
   EnhancePromptInput,
   EnhancePromptOutput,
@@ -58,6 +60,7 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
   }
 
   async enhance(input: EnhancePromptInput): Promise<EnhancePromptOutput> {
+    const path = this.options.litellmKey && process.env.LITELLM_GATEWAY_URL ? 'gateway' : 'sdk';
     const logCtx = {
       source: 'provider' as const,
       provider: 'gemini',
@@ -68,24 +71,70 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
         frame: input.frame,
         prompt_chars: input.userPrompt.length,
         known_characters: input.knownCharacterNames.length,
-        path: this.options.litellmKey && process.env.LITELLM_GATEWAY_URL ? 'gateway' : 'sdk',
+        path,
         trace_id: this.options.traceId ?? null,
       },
     };
-    // Gateway path takes precedence when a user key is available.
-    if (this.options.litellmKey && process.env.LITELLM_GATEWAY_URL) {
-      return timed(
-        { ...logCtx, event: 'provider.prompt_enhancer.gateway' },
-        () => this.enhanceViaGateway(input),
-      );
+    try {
+      const { result, tokensInput, tokensOutput } = path === 'gateway'
+        ? await timed(
+            { ...logCtx, event: 'provider.prompt_enhancer.gateway' },
+            () => this.enhanceViaGateway(input),
+          )
+        : await timed(
+            { ...logCtx, event: 'provider.prompt_enhancer.sdk' },
+            () => this.enhanceViaSdk(input),
+          );
+      // Track usage in llm_usage table. For the gateway path, the
+      // LiteLLM webhook also writes to credit_transactions — this is
+      // the operational/observability complement (per-model stats).
+      if (this.options.userId) {
+        await recordUsage({
+          user_id: this.options.userId,
+          scene_id: this.options.sceneId ?? null,
+          provider: 'gemini',
+          model: MODEL,
+          operation: 'text_gen',
+          cost_usd: estimateTextCost(MODEL, tokensInput, tokensOutput) ?? null,
+          tokens_input: tokensInput,
+          tokens_output: tokensOutput,
+          status: 'success',
+          metadata: {
+            frame: input.frame,
+            path,
+            trace_id: this.options.traceId ?? null,
+            feature: 'enhance_prompt',
+          },
+        });
+      }
+      return result;
+    } catch (err) {
+      if (this.options.userId) {
+        await recordUsage({
+          user_id: this.options.userId,
+          scene_id: this.options.sceneId ?? null,
+          provider: 'gemini',
+          model: MODEL,
+          operation: 'text_gen',
+          status: 'error',
+          error_message: err instanceof Error ? err.message : String(err),
+          metadata: {
+            frame: input.frame,
+            path,
+            trace_id: this.options.traceId ?? null,
+            feature: 'enhance_prompt',
+          },
+        });
+      }
+      throw err;
     }
-    return timed(
-      { ...logCtx, event: 'provider.prompt_enhancer.sdk' },
-      () => this.enhanceViaSdk(input),
-    );
   }
 
-  private async enhanceViaSdk(input: EnhancePromptInput): Promise<EnhancePromptOutput> {
+  private async enhanceViaSdk(input: EnhancePromptInput): Promise<{
+    result: EnhancePromptOutput;
+    tokensInput: number;
+    tokensOutput: number;
+  }> {
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -217,7 +266,12 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
       throw new Error('Le modèle n\'a pas retourné de prompt amélioré.');
     }
 
-    return parsed;
+    const usage = (response as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
+    return {
+      result: parsed,
+      tokensInput: usage?.promptTokenCount ?? 0,
+      tokensOutput: usage?.candidatesTokenCount ?? 0,
+    };
   }
 
   /**
@@ -227,7 +281,11 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
    */
   private async enhanceViaGateway(
     input: EnhancePromptInput,
-  ): Promise<EnhancePromptOutput> {
+  ): Promise<{
+    result: EnhancePromptOutput;
+    tokensInput: number;
+    tokensOutput: number;
+  }> {
     const dataUrl = await toDataUrl(input.imageUrl);
     if (!dataUrl) {
       throw new Error('Image source illisible — impossible de l\'analyser.');
@@ -300,7 +358,11 @@ export class GeminiPromptEnhancer implements PromptEnhancer {
     if (!parsed.enhancedPrompt?.trim()) {
       throw new Error('Le modèle n\'a pas retourné de prompt amélioré.');
     }
-    return parsed;
+    return {
+      result: parsed,
+      tokensInput: res.usage?.prompt_tokens ?? 0,
+      tokensOutput: res.usage?.completion_tokens ?? 0,
+    };
   }
 }
 
