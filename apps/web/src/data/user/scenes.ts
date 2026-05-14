@@ -3436,7 +3436,7 @@ export const animateEpisodeAction = authActionClient
       provider: z.string().optional(),
     }),
   )
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
 
     const { data: episodeRow, error: epErr } = await supabase
@@ -3625,49 +3625,82 @@ export const animateEpisodeAction = authActionClient
             }
             await updateSceneVideo(supabase, scene.id, {
               video_status: "queued",
-              video_provider: parsedInput.provider ?? null,
+              video_provider: provider.id,
               video_error: null,
               video_duration_seconds: duration,
             });
-            const result = await provider.animate({
-              imageUrl: scene.start_image_url,
-              endImageUrl: scene.end_image_url ?? undefined,
-              references: (omni.slots ?? [])
-                .filter((s) => s.kind === "element")
-                .map((s) => {
-                  const char = characters.find((c) => c.id === s.refId);
-                  return char
-                    ? {
-                        url: char.imageUrl as string,
-                        label: char.name,
-                        kind: "character" as const,
-                        visualDescriptor: char.visualDescriptor ?? undefined,
-                      }
-                    : null;
-                })
-                .filter((r): r is NonNullable<typeof r> => Boolean(r && r.url)),
-              motionPrompt,
-              durationSeconds: duration,
-              aspectRatio,
-            });
-            await updateSceneVideo(supabase, scene.id, {
-              video_status: result.status,
-              video_provider: result.provider,
-              video_job_id: result.jobId ?? null,
-              video_url: result.videoUrl ?? null,
-              video_error: result.error ?? null,
-            });
-            if (result.status === "ready" && result.videoUrl) {
-              await recordSceneVideoGeneration(supabase, {
-                sceneId: scene.id,
-                seriesId: projectId,
-                videoUrl: result.videoUrl,
-                videoProvider: result.provider ?? null,
-                videoJobId: result.jobId ?? null,
-                durationSeconds: duration,
+
+            // Per-scene credit hold + Inngest dispatch. Each scene's
+            // hold is independent — if one scene runs out of credit
+            // we mark it errored and continue with the rest.
+            const providerUsd =
+              estimateVideoCost(provider.id, duration) ?? 0;
+            const traceId = newTraceId();
+            let creditHoldTxId: string | undefined;
+            try {
+              const hold = await holdCredits({
+                user_id: ctx.userId,
+                operation: "video_gen",
+                provider_cost_usd: providerUsd,
+                provider: provider.id,
+                model: provider.id,
+                ref_kind: "scene",
+                ref_id: scene.id,
+                description: `Animate scene (bulk, ${provider.id}, ${duration}s)`,
+                metadata: {
+                  aspect_ratio: aspectRatio,
+                  bulk: true,
+                  episode_id: parsedInput.episodeId,
+                  trace_id: traceId,
+                },
               });
+              creditHoldTxId = hold.tx_id;
+            } catch (err) {
+              if (err instanceof InsufficientCreditsError) {
+                await updateSceneVideo(supabase, scene.id, {
+                  video_status: "idle",
+                  video_error: err.message,
+                });
+                errors.push({ sceneId: scene.id, message: err.message });
+                continue;
+              }
+              throw err;
             }
-            queued.push({ sceneId: scene.id, jobId: result.jobId ?? null });
+
+            const references = (omni.slots ?? [])
+              .filter((s) => s.kind === "element")
+              .map((s) => {
+                const char = characters.find((c) => c.id === s.refId);
+                return char
+                  ? {
+                      url: char.imageUrl as string,
+                      label: char.name,
+                      kind: "character" as const,
+                      visualDescriptor: char.visualDescriptor ?? undefined,
+                    }
+                  : null;
+              })
+              .filter((r): r is NonNullable<typeof r> => Boolean(r && r.url));
+
+            await inngest.send({
+              name: "scene/video.requested",
+              data: {
+                user_id: ctx.userId,
+                scene_id: scene.id,
+                series_id: projectId,
+                provider: provider.id,
+                motion_prompt: motionPrompt,
+                start_image_url: scene.start_image_url,
+                end_image_url: scene.end_image_url ?? undefined,
+                references,
+                duration_seconds: duration,
+                aspect_ratio: aspectRatio,
+                language: videoLanguage,
+                credit_hold_tx_id: creditHoldTxId,
+                trace_id: traceId,
+              },
+            });
+            queued.push({ sceneId: scene.id, jobId: null });
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Erreur inconnue";
             await updateSceneVideo(supabase, scene.id, {
@@ -3753,21 +3786,11 @@ export const pollSceneVideoAction = authActionClient
       video_error: result.error ?? null,
     });
 
-    if (result.status === "ready" && result.videoUrl) {
-      const durRaw = r.video_duration_seconds;
-      const dur =
-        durRaw === null || durRaw === undefined
-          ? null
-          : Number(durRaw);
-      await recordSceneVideoGeneration(supabase, {
-        sceneId: parsedInput.sceneId,
-        seriesId: r.series_id as string,
-        videoUrl: result.videoUrl,
-        videoProvider: r.video_provider ?? null,
-        videoJobId: r.video_job_id ?? null,
-        durationSeconds: Number.isFinite(dur as number) ? (dur as number) : null,
-      });
-    }
+    // NOTE: the catalog entry in `scene_video_generations` is owned by
+    // the Inngest worker (`generate-scene-video.ts`), which inserts a
+    // row once the provider returns ready. Doing it here too would
+    // double-insert on the race where the UI polls just before the
+    // worker finishes.
 
     return result;
   });

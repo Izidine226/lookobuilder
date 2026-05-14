@@ -107,10 +107,15 @@ export const generateSceneVideo = inngest.createFunction(
       if (result.videoUrl) {
         await step.run("record-catalog-entry", async () => {
           const supabase = getSupabaseServiceClient();
+          // owner_id is set explicitly: the trigger
+          // `set_owner_id_from_auth` only fills it when `auth.uid()`
+          // is non-null, which doesn't hold for service-role workers
+          // — the row would be invisible to the user via RLS.
           // biome-ignore lint/suspicious/noExplicitAny: table not in types yet
           await (supabase.from("scene_video_generations") as any).insert({
             scene_id: data.scene_id,
             series_id: data.series_id,
+            owner_id: data.user_id,
             video_url: result.videoUrl,
             video_provider: result.provider,
             video_job_id: result.jobId ?? null,
