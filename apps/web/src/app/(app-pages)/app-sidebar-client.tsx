@@ -12,7 +12,7 @@ import {
 import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from "@/components/ui/sidebar";
 import { signOutAction } from "@/data/auth/sign-out";
 import { User } from "@supabase/supabase-js";
-import { ChevronUp, Film, FolderKanban, Home, Lock, LogOut, Settings, ShieldCheck, Sparkles } from "lucide-react";
+import { ChevronUp, Film, FolderKanban, Home, Lock, LogOut, ScrollText, Settings, ShieldCheck, Sparkles } from "lucide-react";
 import { CreditBalanceBadge } from "./_components/CreditBalanceBadge";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -101,6 +101,17 @@ export function AppSidebarContent({
                 <Link href="/admin/credits">
                   <ShieldCheck />
                   <span>Crédits (admin)</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                isActive={pathname === '/admin/logs'}
+              >
+                <Link href="/admin/logs">
+                  <ScrollText />
+                  <span>Logs (admin)</span>
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>

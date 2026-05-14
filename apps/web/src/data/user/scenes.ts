@@ -1559,6 +1559,8 @@ export const splitSceneAction = authActionClient
 // variant becomes the canonical keyframe (later fed to Kling for video).
 // ---------------------------------------------------------------------------
 
+// Instantiated PER CALL with userId/sceneId/frame so the logger can scope
+// every entry — a shared singleton would lose the audit context.
 const defaultSceneImageGenerator: SceneImageGenerator =
   new NanoBananaSceneImageGenerator();
 const openaiSceneGenerator = new OpenAISceneImageGenerator();
@@ -1575,7 +1577,7 @@ export const generateSceneImagesAction = authActionClient
       hint: z.string().optional(),
     }),
   )
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
     const cols = FRAME_COLS[parsedInput.frame];
 
@@ -1831,6 +1833,12 @@ export const generateSceneImagesAction = authActionClient
     console.log(hintEn);
     console.log("=== [generateSceneImagesAction] END ===\n");
 
+    const sceneImageGenerator = new NanoBananaSceneImageGenerator({
+      userId: ctx.userId,
+      sceneId: parsedInput.sceneId,
+      seriesId: scene.series_id ?? null,
+      frame: parsedInput.frame,
+    });
     let outputs;
     try {
       outputs = await Promise.all(
@@ -1982,6 +1990,7 @@ async function generateSceneImagesCore(
   sceneId: string,
   count: number,
   frame: SceneFrame,
+  userId?: string | null,
 ): Promise<{ sceneId: string; variants: SceneImageVariant[] } | null> {
   const cols = FRAME_COLS[frame];
   const { data: row, error } = await supabase
@@ -2115,6 +2124,12 @@ async function generateSceneImagesCore(
     translateToEnglish(translatorBulk, hintWithFrame),
   ]);
 
+  const sceneImageGenerator = new NanoBananaSceneImageGenerator({
+    userId: userId ?? null,
+    sceneId,
+    seriesId: scene.series_id ?? null,
+    frame,
+  });
   let outputs;
   try {
     outputs = await Promise.all(
@@ -2176,7 +2191,7 @@ export const generateEpisodeImagesAction = authActionClient
       includeAlreadyValidated: z.boolean().default(false),
     }),
   )
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
 
     const { data: episodeRow, error: epErr } = await supabase
@@ -2239,6 +2254,7 @@ export const generateEpisodeImagesAction = authActionClient
                 next.id,
                 parsedInput.count,
                 "start",
+                ctx.userId,
               );
             }
             if (needEnd) {
@@ -2247,6 +2263,7 @@ export const generateEpisodeImagesAction = authActionClient
                 next.id,
                 parsedInput.count,
                 "end",
+                ctx.userId,
               );
             }
             generated.push(next.id);
