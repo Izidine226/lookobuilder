@@ -11,6 +11,13 @@
  */
 
 import { authActionClient } from "@/lib/safe-action";
+import {
+  holdCredits,
+  InsufficientCreditsError,
+} from "@/lib/credits/credit-service";
+import { inngest } from "@/lib/inngest/client";
+import { estimateVideoCost } from "@/lib/inngest/pricing";
+import { logger, newTraceId } from "@/lib/logging/logger";
 import { createSupabaseClient } from "@/supabase-clients/server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { revalidatePath } from "next/cache";
@@ -2962,7 +2969,7 @@ export const animateSceneAction = authActionClient
       provider: z.enum(sceneVideoProviderIds).optional(),
     }),
   )
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
 
     // 1. Load the scene + the validated keyframe URL. The user MUST have
@@ -3298,18 +3305,6 @@ export const animateSceneAction = authActionClient
       resolution: parsedInput.resolution,
     } as const;
 
-    let result;
-    try {
-      result = await provider.animate(animateInput);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Erreur inconnue";
-      await updateSceneVideo(supabase, parsedInput.sceneId, {
-        video_status: "error",
-        video_error: msg,
-      });
-      throw new Error(msg);
-    }
-
     logVideoGeneration({
       sceneId: parsedInput.sceneId,
       provider: provider.id,
@@ -3321,35 +3316,107 @@ export const animateSceneAction = authActionClient
       motionPrompt,
       estimatedTokens: tokens,
       animateInput,
-      result,
+      result: { provider: provider.id, status: "queued", jobId: undefined },
     }).catch((e) => console.error("[video-log]", e));
 
-    // 5. Persist whatever state the provider returned. Most async providers
-    //    return queued+jobId here; the UI then polls.
-    await updateSceneVideo(supabase, parsedInput.sceneId, {
-      video_status: result.status,
-      video_provider: result.provider,
-      video_job_id: result.jobId ?? null,
-      video_url: result.videoUrl ?? null,
-      video_error: result.error ?? null,
+    // 5. Pre-flight credit check + hold. Refused up-front when the user
+    //    can't afford the op — better UX than firing the worker for it
+    //    to fail mid-pipeline. The hold_tx_id is threaded to the worker
+    //    so it can commit on success / refund on failure.
+    const durationForCost = parsedInput.durationSeconds ?? 5;
+    const providerUsd = estimateVideoCost(provider.id, durationForCost) ?? 0;
+    const traceId = newTraceId();
+    logger.info({
+      source: "action",
+      event: "action.animate_scene.started",
+      user_id: ctx.userId,
+      scene_id: parsedInput.sceneId,
+      series_id: scene.series_id,
+      provider: provider.id,
+      trace_id: traceId,
+      status: "started",
+      metadata: {
+        duration_seconds: durationForCost,
+        aspect_ratio: parsedInput.aspectRatio,
+        resolution: parsedInput.resolution,
+      },
     });
-
-    if (result.status === "ready" && result.videoUrl) {
-      await recordSceneVideoGeneration(supabase, {
-        sceneId: parsedInput.sceneId,
-        seriesId: scene.series_id as string,
-        videoUrl: result.videoUrl,
-        videoProvider: result.provider ?? null,
-        videoJobId: result.jobId ?? null,
-        durationSeconds: parsedInput.durationSeconds ?? 5,
+    let creditHoldTxId: string | undefined;
+    try {
+      const hold = await holdCredits({
+        user_id: ctx.userId,
+        operation: "video_gen",
+        provider_cost_usd: providerUsd,
+        provider: provider.id,
+        model: provider.id,
+        ref_kind: "scene",
+        ref_id: parsedInput.sceneId,
+        description: `Animate scene (${provider.id}, ${durationForCost}s)`,
+        metadata: {
+          aspect_ratio: parsedInput.aspectRatio ?? "9:16",
+          resolution: parsedInput.resolution,
+          trace_id: traceId,
+        },
       });
+      creditHoldTxId = hold.tx_id;
+    } catch (err) {
+      if (err instanceof InsufficientCreditsError) {
+        await updateSceneVideo(supabase, parsedInput.sceneId, {
+          video_status: "idle",
+          video_error: err.message,
+        });
+        throw new Error(err.message);
+      }
+      throw err;
     }
+
+    // 6. Hand off to Inngest. The worker (`generate-scene-video`) runs the
+    //    provider, polls, persists the final state on the scene row, and
+    //    records cost + catalog entry. The action returns immediately —
+    //    Realtime / pollSceneVideoAction surfaces progress.
+    await inngest.send({
+      name: "scene/video.requested",
+      data: {
+        user_id: ctx.userId,
+        scene_id: parsedInput.sceneId,
+        series_id: scene.series_id,
+        provider: provider.id,
+        motion_prompt: motionPrompt,
+        start_image_url: keyframeUrl,
+        end_image_url: scene.end_image_url ?? undefined,
+        references: labelledRefsForProvider,
+        duration_seconds: durationForCost,
+        aspect_ratio: parsedInput.aspectRatio ?? "9:16",
+        resolution: parsedInput.resolution,
+        language: videoLanguage,
+        credit_hold_tx_id: creditHoldTxId,
+        trace_id: traceId,
+      },
+    });
 
     revalidatePath(
       `/projects/${scene.series_id}/scenes/${parsedInput.sceneId}`,
     );
     revalidatePath(`/projects/${scene.series_id}`);
-    return result;
+    // Backwards-compatible return shape — UI still reads jobId/videoUrl/
+    // error from this object. Terminal fields land on the row later via
+    // the Inngest worker (Realtime updates the panel).
+    const queued: {
+      provider: string;
+      status: SceneVideoStatus;
+      sceneId: string;
+      jobId: string | undefined;
+      videoUrl: string | undefined;
+      error: string | undefined;
+    } = {
+      provider: provider.id,
+      status: "queued",
+      sceneId: parsedInput.sceneId,
+      jobId: undefined,
+      videoUrl: undefined,
+      error: undefined,
+    };
+    return queued;
   });
 
 /**

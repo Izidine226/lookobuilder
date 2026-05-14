@@ -4,9 +4,9 @@
  * Image-to-video animation server actions.
  *
  * The caller owns a shot row whose selected variant holds the still image.
- * We route the animate() call through the AI registry, persist provider /
- * job_id / status on the shot, and return the current state. The client
- * then polls pollShotAnimationAction until status === 'ready'.
+ * The action holds credits + dispatches an Inngest event; the worker
+ * (`generate-shot-video`) runs the provider, polls, and persists the
+ * final state on the shot row. UI listens via Realtime.
  */
 
 import {
@@ -16,6 +16,13 @@ import {
   type VideoProviderId,
   videoProviders,
 } from '@/app/(app-pages)/storyboards/_domain/ai-registry';
+import {
+  holdCredits,
+  InsufficientCreditsError,
+} from '@/lib/credits/credit-service';
+import { inngest } from '@/lib/inngest/client';
+import { estimateVideoCost } from '@/lib/inngest/pricing';
+import { logger, newTraceId } from '@/lib/logging/logger';
 import { authActionClient } from '@/lib/safe-action';
 import { createSupabaseClient } from '@/supabase-clients/server';
 import { revalidatePath } from 'next/cache';
@@ -36,26 +43,23 @@ const animateSchema = z.object({
 
 export const animateShotAction = authActionClient
   .schema(animateSchema)
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
 
-    // 1. Load shot + its selected variant's image URL + the parent series_id for character lookup.
+    // 1. Load shot + variant image + series_id for character refs.
     const { data: shot, error: shotErr } = await supabase
       .from('shots')
       .select(
-        `id, scene_id, scenes(series_id), shot_variants(id, image_url, is_selected)`,
+        // biome-ignore lint/suspicious/noExplicitAny: nested join not in types
+        `id, scene_id, scenes:scenes(series_id), shot_variants(id, image_url, is_selected)` as any,
       )
       .eq('id', parsedInput.shotId)
       .maybeSingle();
     if (shotErr) throw new Error(shotErr.message);
     if (!shot) throw new Error('Shot introuvable.');
 
-    // biome-ignore lint/suspicious/noExplicitAny: untyped nested select
-    const seriesId = (shot as any).scenes?.series_id;
-    const { data: characters } = await supabase
-      .from('characters')
-      .select('name, visual_descriptor, image_url')
-      .eq('series_id', seriesId);
+    // biome-ignore lint/suspicious/noExplicitAny: untyped nested join
+    const seriesId: string | undefined = (shot as any).scenes?.series_id;
 
     // biome-ignore lint/suspicious/noExplicitAny: untyped nested select
     const variants: any[] = (shot as any).shot_variants ?? [];
@@ -66,51 +70,120 @@ export const animateShotAction = authActionClient
       );
     }
 
-    // 2. Mark shot as queued before calling the provider.
+    // Character references for the provider (preserved from the
+    // overhaul — passed through the Inngest event payload).
+    const { data: characters } = seriesId
+      ? await supabase
+          .from('characters')
+          .select('name, visual_descriptor, image_url')
+          .eq('series_id', seriesId)
+      : { data: [] as Array<{ name: string; visual_descriptor: string | null; image_url: string | null }> };
+
+    const references = (characters ?? []).map((c) => ({
+      url: c.image_url ?? '',
+      label: c.name,
+      kind: 'character' as const,
+      visualDescriptor: c.visual_descriptor,
+    }));
+
+    const provider = getVideoProvider(
+      parsedInput.provider as VideoProviderId | undefined,
+    );
+
+    // 2. Mark shot as queued. The worker takes it from here.
     await updateShotVideo(supabase, parsedInput.shotId, {
       video_status: 'queued',
-      video_provider: parsedInput.provider ?? null,
+      video_provider: provider.id,
       video_error: null,
     });
 
-    // 3. Dispatch through the registry.
-    let result;
+    // 3. Pre-flight credit check + hold. Refuse upfront when balance is
+    //    too low — much better than failing mid-pipeline.
+    const durationForCost = parsedInput.durationSeconds ?? 5;
+    const providerUsd = estimateVideoCost(provider.id, durationForCost) ?? 0;
+    const traceId = newTraceId();
+    logger.info({
+      source: 'action',
+      event: 'action.animate_shot.started',
+      user_id: ctx.userId,
+      shot_id: parsedInput.shotId,
+      provider: provider.id,
+      trace_id: traceId,
+      status: 'started',
+      metadata: {
+        duration_seconds: durationForCost,
+        aspect_ratio: parsedInput.aspectRatio,
+      },
+    });
+    let creditHoldTxId: string | undefined;
     try {
-      const provider = getVideoProvider(
-        parsedInput.provider as VideoProviderId | undefined,
-      );
-      result = await provider.animate({
-        imageUrl: selected.image_url,
-        motionPrompt: parsedInput.motionPrompt,
-        durationSeconds: parsedInput.durationSeconds,
-        aspectRatio: parsedInput.aspectRatio,
-        resolution: parsedInput.resolution,
-        references: (characters ?? []).map((c) => ({
-          label: c.name,
-          visualDescriptor: c.visual_descriptor,
-          url: c.image_url ?? '',
-        })),
+      const hold = await holdCredits({
+        user_id: ctx.userId,
+        operation: 'video_gen',
+        provider_cost_usd: providerUsd,
+        provider: provider.id,
+        model: provider.id,
+        ref_kind: 'shot',
+        ref_id: parsedInput.shotId,
+        description: `Animate shot (${provider.id}, ${durationForCost}s)`,
+        metadata: {
+          aspect_ratio: parsedInput.aspectRatio,
+          resolution: parsedInput.resolution,
+          trace_id: traceId,
+        },
       });
+      creditHoldTxId = hold.tx_id;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erreur inconnue';
-      await updateShotVideo(supabase, parsedInput.shotId, {
-        video_status: 'error',
-        video_error: msg,
-      });
-      throw new Error(msg);
+      if (err instanceof InsufficientCreditsError) {
+        await updateShotVideo(supabase, parsedInput.shotId, {
+          video_status: 'idle',
+          video_error: err.message,
+        });
+        throw new Error(err.message);
+      }
+      throw err;
     }
 
-    // 4. Persist whatever state the provider returned.
-    await updateShotVideo(supabase, parsedInput.shotId, {
-      video_status: result.status,
-      video_provider: result.provider,
-      video_job_id: result.jobId ?? null,
-      video_url: result.videoUrl ?? null,
-      video_error: result.error ?? null,
+    await inngest.send({
+      name: 'shot/video.requested',
+      data: {
+        user_id: ctx.userId,
+        shot_id: parsedInput.shotId,
+        // biome-ignore lint/suspicious/noExplicitAny: untyped row
+        scene_id: (shot as any).scene_id,
+        series_id: seriesId,
+        provider: provider.id,
+        motion_prompt: parsedInput.motionPrompt,
+        start_image_url: selected.image_url,
+        references,
+        duration_seconds: durationForCost,
+        aspect_ratio: parsedInput.aspectRatio,
+        resolution: parsedInput.resolution,
+        credit_hold_tx_id: creditHoldTxId,
+        trace_id: traceId,
+      },
     });
 
     revalidatePath(`/projects`);
-    return result;
+    // Backwards-compatible return shape — UI reads jobId / videoUrl /
+    // error from this object even though they only land on the row later
+    // via the Inngest worker.
+    const queued: {
+      provider: string;
+      status: 'idle' | 'queued' | 'processing' | 'ready' | 'error';
+      shotId: string;
+      jobId: string | undefined;
+      videoUrl: string | undefined;
+      error: string | undefined;
+    } = {
+      provider: provider.id,
+      status: 'queued',
+      shotId: parsedInput.shotId,
+      jobId: undefined,
+      videoUrl: undefined,
+      error: undefined,
+    };
+    return queued;
   });
 
 /**

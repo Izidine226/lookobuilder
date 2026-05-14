@@ -101,6 +101,24 @@ export const generateSceneVideo = inngest.createFunction(
           .eq("id", data.scene_id);
       });
 
+      // Persist a row in `scene_video_generations` so the project's
+      // video catalog/history panel can list every successful render
+      // per scene (feature added on branch 21aa832).
+      if (result.videoUrl) {
+        await step.run("record-catalog-entry", async () => {
+          const supabase = getSupabaseServiceClient();
+          // biome-ignore lint/suspicious/noExplicitAny: table not in types yet
+          await (supabase.from("scene_video_generations") as any).insert({
+            scene_id: data.scene_id,
+            series_id: data.series_id,
+            video_url: result.videoUrl,
+            video_provider: result.provider,
+            video_job_id: result.jobId ?? null,
+            duration_seconds: data.duration_seconds ?? null,
+          });
+        });
+      }
+
       await step.run("record-usage", () =>
         recordUsage({
           user_id: data.user_id,

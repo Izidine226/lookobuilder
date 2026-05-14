@@ -531,17 +531,18 @@ export function SceneVideoPanel({
         return;
       }
       if (res?.data) {
+        const data = res.data;
         setVideo((prev) => ({
           ...prev,
-          status: res.data.status,
-          provider: res.data.provider ?? prev.provider,
-          jobId: res.data.jobId ?? null,
-          url: res.data.videoUrl ?? null,
-          error: res.data.error ?? null,
+          status: data.status,
+          provider: data.provider ?? prev.provider,
+          jobId: data.jobId ?? null,
+          url: data.videoUrl ?? null,
+          error: data.error ?? null,
         }));
-        if (res.data.status === 'error') {
-          toast.error(res.data.error ?? 'Erreur lors de la génération.');
-        } else if (res.data.status === 'ready') {
+        if (data.status === 'error') {
+          toast.error(data.error ?? 'Erreur lors de la génération.');
+        } else if (data.status === 'ready') {
           toast.success('Vidéo prête');
           router.refresh();
         } else {
