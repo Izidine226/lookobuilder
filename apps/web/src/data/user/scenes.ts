@@ -24,6 +24,7 @@ import {
   estimateImageCost,
   estimateVideoCost,
 } from "@/lib/inngest/pricing";
+import { recordUsage } from "@/lib/inngest/usage-tracker";
 import { logger, newTraceId } from "@/lib/logging/logger";
 import { createSupabaseClient } from "@/supabase-clients/server";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -1914,8 +1915,43 @@ export const generateSceneImagesAction = authActionClient
           metadata: { scene_id: parsedInput.sceneId, model: imageModel },
         }).catch((e) => console.error("[refund-hold] image", e));
       }
+      // Track the failed batch in llm_usage too — operational
+      // observability shouldn't only capture successes.
+      await recordUsage({
+        user_id: ctx.userId,
+        series_id: scene.series_id ?? null,
+        scene_id: parsedInput.sceneId,
+        provider: imageModel,
+        model: imageModel,
+        operation: "image_gen",
+        status: "error",
+        error_message: msg,
+        metadata: {
+          frame: parsedInput.frame,
+          count: parsedInput.count,
+        },
+      });
       throw new Error(msg);
     }
+
+    // Provider call succeeded — record one llm_usage row per image
+    // generated. Nano Banana Pro charges flat per image; we credit the
+    // batch via commitHold (wallet) AND insert a usage row (operational
+    // dashboard / per-model stats).
+    await recordUsage({
+      user_id: ctx.userId,
+      series_id: scene.series_id ?? null,
+      scene_id: parsedInput.sceneId,
+      provider: imageModel,
+      model: imageModel,
+      operation: "image_gen",
+      cost_usd: batchUsd,
+      status: "success",
+      metadata: {
+        frame: parsedInput.frame,
+        count: parsedInput.count,
+      },
+    });
 
     if (imageHoldTxId) {
       await commitHold({
