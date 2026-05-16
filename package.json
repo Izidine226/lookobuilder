@@ -10,6 +10,10 @@
   "scripts": {
     "dev": "turbo run dev --parallel",
     "web#dev": "turbo run dev --filter=web",
+    "stack:up": "./scripts/dev.sh",
+    "stack:down": "./scripts/stop.sh",
+    "stack:status": "pnpm --filter database status && docker compose -f infra/gateway/docker-compose.yml ps",
+    "db:migrate": "./scripts/db-migrate.sh",
     "build": "turbo run build",
     "lint": "turbo run lint",
     "test": "turbo run test",

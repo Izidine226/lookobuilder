@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Arrête les conteneurs Supabase.
+# Arrête les daemons Docker (Supabase + Gateway LiteLLM).
+#
+# Inngest + Next.js sont déjà arrêtés par le Ctrl+C dans le terminal qui
+# tournait `./scripts/dev.sh`.
 
 set -euo pipefail
 
@@ -10,7 +13,10 @@ fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "→ Arrêt Supabase…"
-pnpm --filter database stop
+echo "→ Arrêt Gateway LiteLLM…"
+docker compose -f infra/gateway/docker-compose.yml down || true
 
-echo "✓ Supabase arrêté."
+echo "→ Arrêt Supabase…"
+pnpm --filter database stop || true
+
+echo "✓ Stack arrêtée."
