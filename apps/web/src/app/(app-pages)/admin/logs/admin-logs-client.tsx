@@ -13,7 +13,7 @@
  * The viewer is "tail -f for app_logs" — keep it dense and dumb.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -242,9 +242,8 @@ export function AdminLogsClient() {
               {rows.map((r) => {
                 const expanded = expandedId === r.id;
                 return (
-                  <>
+                  <Fragment key={r.id}>
                     <tr
-                      key={r.id}
                       className="cursor-pointer border-t hover:bg-muted/30"
                       onClick={() => setExpandedId(expanded ? null : r.id)}
                     >
@@ -321,7 +320,7 @@ export function AdminLogsClient() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 );
               })}
             </tbody>
