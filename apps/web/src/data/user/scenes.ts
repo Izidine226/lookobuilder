@@ -51,6 +51,7 @@ import type {
   SceneKeyframeReference,
 } from "@/app/(app-pages)/projects/_domain/scene-image-generator";
 import { stylePresetById } from "@/app/(app-pages)/projects/_domain/style-presets";
+import { denormalizeOmniForVideo } from "@/app/(app-pages)/projects/_domain/reposition-compiler";
 import { logVideoGeneration } from "@/app/(app-pages)/storyboards/_domain/video-generation-logger";
 
 const MODEL = "gemini-2.5-flash";
@@ -2921,63 +2922,10 @@ export const selectSceneImageAction = authActionClient
  * Called AFTER translation, since translators round-trip <<<...>>> tokens
  * unchanged so the indices still match the slot map.
  */
-function denormalizeOmniForVideo(
-  prompt: string,
-  slots: Array<{
-    tag: string;
-    kind: "element" | "image" | "voice";
-    index: number;
-    refId: string;
-    label: string;
-  }>,
-): string {
-  // Build replacement map: element_N + image_N → character name. Use the
-  // 'element' slot label for both since the 'image' label is suffixed with
-  // "(réf. visuelle)" which we don't want in a video prompt.
-  const tagToName = new Map<string, string>();
-  const nameByIndex = new Map<number, string>();
-  for (const s of slots) {
-    if (s.kind === "element") {
-      tagToName.set(s.tag, s.label);
-      nameByIndex.set(s.index, s.label);
-    }
-  }
-  // image_N maps back to the same character via index.
-  for (const s of slots) {
-    if (s.kind === "image") {
-      const name = nameByIndex.get(s.index);
-      if (name) tagToName.set(s.tag, name);
-    }
-  }
+// `denormalizeOmniForVideo` lives in _domain/reposition-compiler.ts so
+// both the productive animate action and the export pipeline can share
+// it without dragging the data layer into the helper.
 
-  // 1. Drop Cast + References sections — they're a legend for image gen,
-  //    pure noise (and tokens) for video.
-  const lines = prompt.split("\n");
-  const kept: string[] = [];
-  let skipping = false;
-  for (const line of lines) {
-    if (/^##\s+(Cast|References|R[ée]f[ée]rences)\b/i.test(line)) {
-      skipping = true;
-      continue;
-    }
-    if (/^##\s+/.test(line)) skipping = false;
-    if (!skipping) kept.push(line);
-  }
-  let out = kept.join("\n");
-
-  // 2. Substitute every Omni tag by its plain-name counterpart.
-  for (const [tag, name] of tagToName) {
-    out = out.split(tag).join(name);
-  }
-
-  // 3. Belt-and-suspenders: any leftover <<<...>>> placeholders (e.g. a
-  //    character that wasn't in the catalog) are wiped — better an unnamed
-  //    "the man" than a literal "<<<element_3>>>" leaking into the video.
-  out = out.replace(/<<<[^>]*>>>/g, "them");
-
-  // 4. Collapse runs of empty lines created by the section drops.
-  return out.replace(/\n{3,}/g, "\n\n").trim();
-}
 
 async function updateSceneImage(
   supabase: Awaited<ReturnType<typeof createSupabaseClient>>,

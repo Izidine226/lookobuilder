@@ -17,25 +17,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // We mock the supabase service client. Each test wires the return values of
 // `rpc(get_credit_balance, ...)` and the chained `.from(...).insert(...).select().single()` builder.
 
-const insertSelectSingle = vi.fn();
-const insertChain = vi.fn(() => ({
-  select: vi.fn(() => ({ single: insertSelectSingle })),
-}));
-const fromInsertOnly = vi.fn(); // for plain insert (no .select chain)
+// biome-ignore lint/suspicious/noExplicitAny: vi mocks for chainable supabase builder
+const insertSelectSingle: any = vi.fn();
+// biome-ignore lint/suspicious/noExplicitAny: mock with dynamic shape per test
+const fromInsertOnly: any = vi.fn(); // for plain insert (no .select chain)
 
-const selectMaybeSingle = vi.fn();
-const eqChain = vi.fn(() => ({ maybeSingle: selectMaybeSingle }));
-const selectChain = vi.fn(() => ({ eq: eqChain }));
+// biome-ignore lint/suspicious/noExplicitAny: maybeSingle/.then variants per test
+const selectMaybeSingle: any = vi.fn();
+// biome-ignore lint/suspicious/noExplicitAny: overridable per test for richer chains
+const eqChain: any = vi.fn(() => ({ maybeSingle: selectMaybeSingle }));
+// biome-ignore lint/suspicious/noExplicitAny: select chain stub
+const selectChain: any = vi.fn(() => ({ eq: eqChain }));
 
-const fromMock = vi.fn(() => ({
+// biome-ignore lint/suspicious/noExplicitAny: top-level supabase from() returns dynamic builders
+const fromMock: any = vi.fn(() => ({
   insert: (payload: Record<string, unknown>) => {
     fromInsertOnly(payload);
-    // Returns both a thenable (for `.from().insert(...)` direct) and a `.select()` chain
     return {
       select: () => ({ single: () => insertSelectSingle(payload) }),
       then: (
         resolve: (v: { data: null; error: null }) => unknown,
-        _reject?: unknown,
       ) =>
         resolve(
           insertSelectSingle.mock.results[0]?.value ?? {
@@ -48,7 +49,8 @@ const fromMock = vi.fn(() => ({
   select: selectChain,
 }));
 
-const rpcMock = vi.fn();
+// biome-ignore lint/suspicious/noExplicitAny: rpc accepts (name, args)
+const rpcMock: any = vi.fn();
 
 vi.mock("@/lib/inngest/supabase-service", () => ({
   getSupabaseServiceClient: () => ({

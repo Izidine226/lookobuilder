@@ -74,6 +74,7 @@ import {
 } from '../_domain/dialogue-split';
 import { buildDialogueTimeline } from '../_domain/dialogue-timeline';
 import { renderSrt, renderVtt } from '../_domain/timeline-to-subtitles';
+import { ExportSceneAnimateDialog } from './ExportSceneAnimateDialog';
 
 interface SceneVideoPanelProps {
   sceneId: string;
@@ -643,6 +644,13 @@ export function SceneVideoPanel({
               disabled={submitting || isPolling}
             />
             <StatusBadge status={video.status} />
+            <ExportSceneAnimateDialog
+              sceneId={sceneId}
+              durationSeconds={Number(duration)}
+              aspectRatio="9:16"
+              resolution={resolution as '480p' | '720p' | '1080p' | undefined}
+              providerHint={providerId}
+            />
             <Button
               type="button"
               size="sm"

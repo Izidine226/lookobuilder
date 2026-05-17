@@ -249,3 +249,78 @@ export function compileFreeGenerateInstruction(input: FreeGenerateInput): string
 
   return parts.join(' ');
 }
+
+// ---------------------------------------------------------------------------
+// Omni → video prompt denormalization.
+//
+// Moved out of `data/user/scenes.ts` so both the productive animate
+// action and the export pipeline can call it without dragging the data
+// layer into helpers.
+// ---------------------------------------------------------------------------
+
+/**
+ * Strip the ## Cast / ## References sections from an Omni-compiled
+ * prompt and substitute every `<<<element_N>>>` / `<<<image_N>>>` token
+ * by the character's plain name. Used for video providers that don't
+ * speak Omni grammar (Kling v3 / Grok / Seedance / …).
+ *
+ * Called AFTER translation: translators round-trip <<<...>>> tokens
+ * unchanged, so the indices still match the slot map at this point.
+ */
+export function denormalizeOmniForVideo(
+  prompt: string,
+  slots: Array<{
+    tag: string;
+    kind: 'element' | 'image' | 'voice';
+    index: number;
+    refId: string;
+    label: string;
+  }>,
+): string {
+  // Build replacement map: element_N + image_N → character name. Use the
+  // 'element' slot label for both since the 'image' label is suffixed with
+  // "(réf. visuelle)" which we don't want in a video prompt.
+  const tagToName = new Map<string, string>();
+  const nameByIndex = new Map<number, string>();
+  for (const s of slots) {
+    if (s.kind === 'element') {
+      tagToName.set(s.tag, s.label);
+      nameByIndex.set(s.index, s.label);
+    }
+  }
+  // image_N maps back to the same character via index.
+  for (const s of slots) {
+    if (s.kind === 'image') {
+      const name = nameByIndex.get(s.index);
+      if (name) tagToName.set(s.tag, name);
+    }
+  }
+
+  // 1. Drop Cast + References sections — they're a legend for image gen,
+  //    pure noise (and tokens) for video.
+  const lines = prompt.split('\n');
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^##\s+(Cast|References|R[ée]f[ée]rences)\b/i.test(line)) {
+      skipping = true;
+      continue;
+    }
+    if (/^##\s+/.test(line)) skipping = false;
+    if (!skipping) kept.push(line);
+  }
+  let out = kept.join('\n');
+
+  // 2. Substitute every Omni tag by its plain-name counterpart.
+  for (const [tag, name] of tagToName) {
+    out = out.split(tag).join(name);
+  }
+
+  // 3. Belt-and-suspenders: any leftover <<<...>>> placeholders (e.g. a
+  //    character that wasn't in the catalog) are wiped — better an unnamed
+  //    "them" than a literal "<<<element_3>>>" leaking into the video.
+  out = out.replace(/<<<[^>]*>>>/g, 'them');
+
+  // 4. Collapse runs of empty lines created by the section drops.
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
