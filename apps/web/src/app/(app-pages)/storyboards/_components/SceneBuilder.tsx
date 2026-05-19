@@ -40,6 +40,7 @@ import {
 } from '../_domain/image-generator';
 import { geminiScriptGenerator } from '../_domain/gemini-script-generator';
 import { geminiShotDecomposer } from '../_domain/gemini-shot-decomposer';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import type { ScriptGenerator } from '../_domain/script-generator';
 import type { ShotDecomposer } from '../_domain/shot-decomposer';
 import { initialScene, sceneReducer } from '../_domain/scene-reducer';
@@ -493,6 +494,7 @@ export function SceneBuilder({
                           <Split className="mr-1 size-3.5" /> Décomposer ({targetShotCount})
                         </>
                       )}
+                      <ActionCostHint feature="decompose_shots" />
                     </Button>
                     <Button
                       type="button"

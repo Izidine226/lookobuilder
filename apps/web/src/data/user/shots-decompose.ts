@@ -1,7 +1,7 @@
 'use server';
 
 import { authActionClient } from '@/lib/safe-action';
-import { GoogleGenAI, Type } from '@google/genai';
+import { generateJsonForUser } from '@/lib/credits/gateway-text';
 import { z } from 'zod';
 
 /**
@@ -30,56 +30,62 @@ const decomposeInputSchema = z.object({
 
 export const decomposeShotsAction = authActionClient
   .schema(decomposeInputSchema)
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error(
-        'GEMINI_API_KEY manquant dans .env.local — impossible de décomposer.',
-      );
-    }
-
-    const ai = new GoogleGenAI({ apiKey });
-
+  .action(async ({ parsedInput, ctx }) => {
     const systemInstruction = buildSystemInstruction(parsedInput);
     const userMessage = parsedInput.script;
 
     let rawShots: LlmShot[];
     try {
-      const response = await ai.models.generateContent({
-        model: DECOMPOSE_MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        config: {
-          systemInstruction,
+      // Wrap the array in an object — OpenAI's `json_schema` response
+      // format requires a top-level object (Gemini accepts both).
+      const parsed = await generateJsonForUser<{ shots: LlmShot[] }>({
+        userId: ctx.userId,
+        feature: 'decompose_shots',
+        request: {
+          model: DECOMPOSE_MODEL,
+          systemInstruction:
+            systemInstruction +
+            '\n\nFormat de sortie : objet JSON {"shots": [...]} où shots est le tableau de prises.',
+          userMessage,
           temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
+          jsonSchema: {
+            name: 'ShotDecomposition',
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['shots'],
               properties: {
-                dialogue: { type: Type.STRING },
-                characters: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+                shots: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: [
+                      'dialogue',
+                      'characters',
+                      'props',
+                      'placement',
+                      'action',
+                      'interaction',
+                      'cameraNote',
+                    ],
+                    properties: {
+                      dialogue: { type: 'string' },
+                      characters: { type: 'array', items: { type: 'string' } },
+                      props: { type: 'array', items: { type: 'string' } },
+                      placement: { type: 'string' },
+                      action: { type: 'string' },
+                      interaction: { type: 'string' },
+                      cameraNote: { type: 'string' },
+                    },
+                  },
                 },
-                props: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                placement: { type: Type.STRING },
-                action: { type: Type.STRING },
-                interaction: { type: Type.STRING },
-                cameraNote: { type: Type.STRING },
               },
-              required: ['dialogue', 'characters', 'action', 'cameraNote'],
             },
           },
         },
       });
-
-      const text = response.text;
-      if (!text) throw new Error('Réponse vide du modèle.');
-      rawShots = JSON.parse(text) as LlmShot[];
+      rawShots = parsed.shots ?? [];
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur inconnue';
       throw new Error(`Décomposition échouée : ${msg}`);

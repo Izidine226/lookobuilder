@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { updateProjectAction } from '@/data/user/projects';
 import { FilmIcon, MapPin, PlusCircle, ScrollText, Users, Video } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import type {
   ProjectCharacter,
@@ -35,6 +35,34 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
   useEffect(() => {
     setDetail(initialDetail);
   }, [initialDetail]);
+
+  // Only include entries whose imageUrl is an HTTPS link. Legacy rows
+  // saved before persistCatalogImageUrl() still carry raw data URLs in DB
+  // and would blow up the RSC payload size — they'll re-appear in the
+  // library after the user re-saves them.
+  const isHttp = (u: string | null | undefined): u is string =>
+    !!u && /^https?:\/\//i.test(u);
+  const libraryImages = useMemo(
+    () => [
+      ...detail.characters
+        .filter((c) => isHttp(c.imageUrl))
+        .map((c) => ({
+          id: `char-${c.id}`,
+          name: c.name,
+          kind: 'character' as const,
+          imageUrl: c.imageUrl as string,
+        })),
+      ...detail.locations
+        .filter((l) => isHttp(l.imageUrl))
+        .map((l) => ({
+          id: `loc-${l.id}`,
+          name: l.name,
+          kind: 'location' as const,
+          imageUrl: l.imageUrl as string,
+        })),
+    ],
+    [detail.characters, detail.locations],
+  );
 
   const patchCharacter = (next: ProjectCharacter) =>
     setDetail((d) => ({
@@ -110,6 +138,7 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
             kind="character"
             projectId={detail.project.id}
             entries={detail.characters}
+            libraryImages={libraryImages}
             onPatch={patchCharacter}
             onCreate={addCharacter}
           />
@@ -120,6 +149,7 @@ export function ProjectHub({ initialDetail }: { initialDetail: ProjectDetail }) 
             kind="location"
             projectId={detail.project.id}
             entries={detail.locations}
+            libraryImages={libraryImages}
             onPatch={patchLocation}
             onCreate={addLocation}
           />

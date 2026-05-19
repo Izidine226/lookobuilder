@@ -23,7 +23,6 @@
 
 import "server-only";
 
-import { GoogleGenAI } from "@google/genai";
 import { compileSceneToOmni } from "@/app/(app-pages)/projects/_domain/omni-compiler";
 import { translateToEnglish } from "@/app/(app-pages)/projects/_domain/translate-to-english";
 import { stylePresetById } from "@/app/(app-pages)/projects/_domain/style-presets";
@@ -62,6 +61,8 @@ export type PipelineProviderHint = {
 };
 
 export type SceneAnimatePipelineInput = {
+  /** Owner of the scene — used to bill the gateway translation calls. */
+  userId: string;
   scene: PipelineSceneRow;
   characters: PipelineCharacter[];
   provider: PipelineProviderHint;
@@ -102,6 +103,15 @@ export type SceneAnimatePipelineOutput = {
   startImageUrl: string;
   /** end_image_url or undefined. */
   endImageUrl: string | undefined;
+  /** Raw dialogue (FR, as the user wrote it in the scene). Empty when
+   *  the scene has no spoken lines. */
+  dialogueFr: string;
+  /** Dialogue after EN translation (only when `language === 'en'` —
+   *  otherwise identical to dialogueFr). */
+  dialogueEn: string;
+  /** Speaker / window timeline rendered for the video provider. May be
+   *  empty when there is no dialogue or no parseable speaker. */
+  dialogueTimeline: string;
 };
 
 /**
@@ -115,7 +125,7 @@ export type SceneAnimatePipelineOutput = {
 export async function buildSceneAnimateInputs(
   input: SceneAnimatePipelineInput,
 ): Promise<SceneAnimatePipelineOutput> {
-  const { scene, characters, provider } = input;
+  const { userId, scene, characters, provider } = input;
 
   if (!scene.start_image_url) {
     throw new Error(
@@ -141,18 +151,14 @@ export async function buildSceneAnimateInputs(
     : denormalizeOmniForVideo(omni.prompt, omni.slots);
 
   // 3. Translate omni prompt + dialogue + visual descriptors to EN.
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-  const translator = new GoogleGenAI({ apiKey });
-
   const dialogueRawFr = (scene.dialogue ?? "").trim();
   const [omniPromptForVideoEn, dialogueEn] = await Promise.all([
-    translateToEnglish(translator, omniPromptForVideoFr).catch((e) => {
+    translateToEnglish(userId, omniPromptForVideoFr).catch((e) => {
       console.warn("[scene-animate-pipeline] translation failed (omni):", e);
       return omniPromptForVideoFr;
     }),
     dialogueRawFr && language === "en"
-      ? translateToEnglish(translator, dialogueRawFr).catch((e) => {
+      ? translateToEnglish(userId, dialogueRawFr).catch((e) => {
           console.warn("[scene-animate-pipeline] translation failed (dialogue):", e);
           return dialogueRawFr;
         })
@@ -168,7 +174,7 @@ export async function buildSceneAnimateInputs(
         const src = c.visualDescriptor as string;
         if (cache.has(src)) return cache.get(src)!;
         try {
-          const t = await translateToEnglish(translator, src);
+          const t = await translateToEnglish(userId, src);
           cache.set(src, t);
           return t;
         } catch (e) {
@@ -207,13 +213,19 @@ export async function buildSceneAnimateInputs(
     );
   }
 
+  // Captured for the export pipeline output below — the timeline string
+  // is the same one we embed in motionPrompt, surfaced separately so
+  // adapters can choose to expose it as its own copy block.
+  let dialogueTimelineRendered = "";
+
   if (dialogueEn) {
     const timeline = buildDialogueTimeline(dialogueEn, input.durationSeconds, {
       openingBeatSeconds: openingBeat,
       closingBeatSeconds: closingBeat,
     });
     if (timeline) {
-      motionParts.push("", renderTimelinePrompt(timeline));
+      dialogueTimelineRendered = renderTimelinePrompt(timeline);
+      motionParts.push("", dialogueTimelineRendered);
       motionParts.push(
         "",
         `Audio direction: clear ${language === "fr" ? "French" : "English"} dialogue, lip-synced to the speaker active in the current window. Strict turn-taking — each line lands inside its assigned window, never two voices at once. Silent beats are TRUE silence (no music sting, no foley spike) — the frame holds and characters breathe. Minimal ambient between turns.`,
@@ -268,5 +280,8 @@ export async function buildSceneAnimateInputs(
     language,
     startImageUrl: scene.start_image_url,
     endImageUrl: scene.end_image_url ?? undefined,
+    dialogueFr: dialogueRawFr,
+    dialogueEn,
+    dialogueTimeline: dialogueTimelineRendered,
   };
 }

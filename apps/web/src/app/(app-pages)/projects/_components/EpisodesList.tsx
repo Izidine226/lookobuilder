@@ -11,6 +11,7 @@ import {
 } from '@/data/user/projects';
 import {
   animateEpisodeAction,
+  appendSceneToEpisodeAction,
   deleteSceneAction,
   generateEpisodeImagesAction,
 } from '@/data/user/scenes';
@@ -289,6 +290,30 @@ function EpisodeCard({
     }
   };
 
+  const [isAddingScene, setIsAddingScene] = useState(false);
+  const addScene = () => {
+    if (isAddingScene) return;
+    setIsAddingScene(true);
+    startTransition(async () => {
+      try {
+        const res = await appendSceneToEpisodeAction({ episodeId: episode.id });
+        if (res?.serverError) {
+          toast.error(res.serverError);
+          return;
+        }
+        const newId = res?.data?.sceneId;
+        if (newId) {
+          toast.success('Scène ajoutée');
+          router.push(`/projects/${projectId}/scenes/${newId}`);
+        } else {
+          router.refresh();
+        }
+      } finally {
+        setIsAddingScene(false);
+      }
+    });
+  };
+
   const bulkBusy = isBulkGenerating || isBulkAnimating;
 
   return (
@@ -395,8 +420,8 @@ function EpisodeCard({
         <CardContent className="space-y-2 pt-0">
           {episode.scenes.length === 0 ? (
             <p className="rounded-md border border-dashed border-muted-foreground/30 px-3 py-3 text-center text-xs text-muted-foreground">
-              Aucune scène dans cet épisode. Continue l'histoire pour en
-              ajouter.
+              Aucune scène dans cet épisode. Continue l'histoire ou ajoute une
+              scène vide.
             </p>
           ) : (
             episode.scenes.map((s) => (
@@ -408,6 +433,23 @@ function EpisodeCard({
               />
             ))
           )}
+          <div className="flex justify-center pt-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={addScene}
+              disabled={isAddingScene || isPending}
+              className="h-8"
+            >
+              {isAddingScene ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <Plus className="mr-1 size-3.5" />
+              )}
+              Ajouter une scène
+            </Button>
+          </div>
         </CardContent>
       )}
     </Card>

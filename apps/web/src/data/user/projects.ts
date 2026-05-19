@@ -150,12 +150,14 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
 
   const totalScenes = episodes.reduce((acc, e) => acc + e.scenes.length, 0);
 
+  const { resolveStorageUrl } = await import('@/lib/storage/storage-ref');
+
   // biome-ignore lint/suspicious/noExplicitAny: untyped rows
   const characters: ProjectCharacter[] = ((charsRes.data ?? []) as any[]).map((c) => ({
     id: c.id,
     name: c.name,
     description: c.description ?? '',
-    imageUrl: c.image_url ?? null,
+    imageUrl: resolveStorageUrl(c.image_url),
     visualDescriptor: c.visual_descriptor ?? null,
   }));
 
@@ -164,7 +166,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     id: l.id,
     name: l.name,
     description: l.description ?? '',
-    imageUrl: l.image_url ?? null,
+    imageUrl: resolveStorageUrl(l.image_url),
     visualDescriptor: l.visual_descriptor ?? null,
   }));
 
@@ -183,7 +185,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
       id: r.id as string,
       sceneId: sid,
       sceneTitle: rawTitle.length > 0 ? rawTitle : 'Sans titre',
-      videoUrl: r.video_url as string,
+      videoUrl: resolveStorageUrl(r.video_url as string) ?? '',
       provider: (r.video_provider as string | null) ?? null,
       durationSeconds:
         typeof r.duration_seconds === 'number' ? r.duration_seconds : null,
@@ -752,13 +754,19 @@ function buildLocationPlatePrompt(name: string, description: string): string {
 
 export const updateCharacterAction = authActionClient
   .schema(catalogPatchSchema)
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
     // biome-ignore lint/suspicious/noExplicitAny: image_url column pending gen-types
     const patch: any = {};
     if (parsedInput.name !== undefined) patch.name = parsedInput.name;
     if (parsedInput.description !== undefined) patch.description = parsedInput.description;
-    if (parsedInput.imageUrl !== undefined) patch.image_url = parsedInput.imageUrl;
+    if (parsedInput.imageUrl !== undefined) {
+      patch.image_url = await persistCatalogImageUrl(
+        parsedInput.imageUrl,
+        ctx.userId,
+        `char-${parsedInput.id}`,
+      );
+    }
     if (parsedInput.visualDescriptor !== undefined) {
       patch.visual_descriptor = parsedInput.visualDescriptor;
     }
@@ -773,13 +781,19 @@ export const updateCharacterAction = authActionClient
 
 export const updateLocationAction = authActionClient
   .schema(catalogPatchSchema)
-  .action(async ({ parsedInput }) => {
+  .action(async ({ parsedInput, ctx }) => {
     const supabase = await createSupabaseClient();
     // biome-ignore lint/suspicious/noExplicitAny: image_url column pending gen-types
     const patch: any = {};
     if (parsedInput.name !== undefined) patch.name = parsedInput.name;
     if (parsedInput.description !== undefined) patch.description = parsedInput.description;
-    if (parsedInput.imageUrl !== undefined) patch.image_url = parsedInput.imageUrl;
+    if (parsedInput.imageUrl !== undefined) {
+      patch.image_url = await persistCatalogImageUrl(
+        parsedInput.imageUrl,
+        ctx.userId,
+        `loc-${parsedInput.id}`,
+      );
+    }
     if (parsedInput.visualDescriptor !== undefined) {
       patch.visual_descriptor = parsedInput.visualDescriptor;
     }
@@ -791,6 +805,36 @@ export const updateLocationAction = authActionClient
     revalidatePath(`/projects/${parsedInput.projectId}`);
     return { id: parsedInput.id };
   });
+
+/**
+ * Catalog images used to land in the DB as raw multi-MB base64 data URLs.
+ * That blew up the RSC flight payload once we exposed the whole library
+ * to the UI. Now we upload data URLs to the `transient-uploads` bucket and
+ * store a relative `<bucket>/<path>` ref — resolved to an absolute URL at
+ * render time via `resolveStorageUrl`. Storing refs (not absolute URLs)
+ * keeps existing rows working when the dev tunnel rotates or we switch
+ * between local and remote Supabase.
+ *
+ * Passthrough rules :
+ *   - `data:` URLs → uploaded, ref returned.
+ *   - existing refs / http(s) URLs → returned as-is (backwards compat).
+ */
+async function persistCatalogImageUrl(
+  value: string | null,
+  userId: string,
+  filenameHint: string,
+): Promise<string | null> {
+  if (value == null || value === '') return null;
+  if (value.startsWith('data:')) {
+    const { uploadToStorage } = await import('@/lib/storage/upload-to-storage');
+    return uploadToStorage(value, { ownerId: userId, filenameHint });
+  }
+  // Absolute URL coming back from the client (after a previous generation,
+  // or pasted from a library): convert to a ref if it points at our storage,
+  // otherwise keep as-is (third-party hot-linked images).
+  const { toStorageRef } = await import('@/lib/storage/storage-ref');
+  return toStorageRef(value) ?? value;
+}
 
 export const describeCharacterAction = authActionClient
   .schema(
@@ -805,17 +849,10 @@ export const describeCharacterAction = authActionClient
     const { GeminiCharacterDescriber } = await import(
       '../../app/(app-pages)/projects/_domain/providers/gemini-character-describer'
     );
-    // Inject the user's LiteLLM key so the call routes through the
-    // gateway and the cron sync attributes the spend back to them.
-    // Falls back to direct SDK if key/gateway aren't set up.
-    let litellmKey: string | null = null;
-    try {
-      const { ensureLiteLlmKey } = await import('@/lib/credits/litellm-keys');
-      const provisioned = await ensureLiteLlmKey(ctx.userId);
-      litellmKey = provisioned.litellm_key;
-    } catch (err) {
-      console.warn('[describeCharacterAction] LiteLLM key unavailable, falling back to SDK:', err);
-    }
+    // Gateway-only: mint the user's virtual key so the call lands on
+    // their credit ledger via the webhook. No SDK fallback.
+    const { ensureLiteLlmKey } = await import('@/lib/credits/litellm-keys');
+    const { litellm_key } = await ensureLiteLlmKey(ctx.userId);
     const { logger, newTraceId } = await import('@/lib/logging/logger');
     const describeTraceId = newTraceId();
     logger.info({
@@ -827,11 +864,10 @@ export const describeCharacterAction = authActionClient
       metadata: {
         target_id: parsedInput.id,
         target_kind: parsedInput.kind,
-        path: litellmKey ? 'gateway' : 'sdk',
       },
     });
     const describer = new GeminiCharacterDescriber({
-      litellmKey,
+      litellmKey: litellm_key,
       userId: ctx.userId,
       targetId: parsedInput.id,
       traceId: describeTraceId,
@@ -887,6 +923,178 @@ export const createLocationAction = authActionClient
     if (error) throw new Error(error.message);
     revalidatePath(`/projects/${parsedInput.projectId}`);
     return { id: data.id, name: data.name, description: data.description ?? '' };
+  });
+
+// ---------------------------------------------------------------------------
+// Catalog: generate image from references + visual descriptor
+// ---------------------------------------------------------------------------
+
+export const generateCatalogImageAction = authActionClient
+  .schema(
+    z.object({
+      projectId: z.string().uuid(),
+      kind: z.enum(['character', 'location']),
+      name: z.string().min(1).max(200),
+      visualDescriptor: z.string().default(''),
+      // Free-form per-generation extra instructions ("plus sombre",
+      // "vue de nuit"…). Not persisted — appended to the prompt only.
+      hint: z.string().max(2000).default(''),
+      // data URLs or http(s) URLs — both supported by the provider.
+      referenceImages: z.array(z.string()).max(8).default([]),
+    }),
+  )
+  .action(async ({ parsedInput, ctx }) => {
+    const { NanoBananaSceneImageGenerator } = await import(
+      '../../app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator'
+    );
+    const { newTraceId } = await import('@/lib/logging/logger');
+    const traceId = newTraceId();
+
+    const subject =
+      parsedInput.kind === 'character'
+        ? `un personnage nommé "${parsedInput.name}"`
+        : `un lieu nommé "${parsedInput.name}"`;
+    const descriptor = parsedInput.visualDescriptor.trim();
+    const hint = parsedInput.hint.trim();
+    const refLine = parsedInput.referenceImages.length
+      ? `Utilise les ${parsedInput.referenceImages.length} image(s) de référence ci-jointes pour préserver l'identité visuelle (traits, palette, ambiance).`
+      : '';
+    const portraitLine =
+      parsedInput.kind === 'character'
+        ? 'Cadrage portrait américain, fond neutre légèrement contextualisé, éclairage cinématographique doux.'
+        : 'Plan large établissant le lieu, lumière naturelle cohérente, sans personnages au premier plan.';
+
+    const prompt = [
+      `Génère une image de référence pour ${subject}.`,
+      descriptor ? `Description : ${descriptor}.` : '',
+      hint ? `Précisions pour cette génération : ${hint}.` : '',
+      refLine,
+      portraitLine,
+      'Format vertical 9:16, qualité photographique, sans texte ni filigrane.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    // Credit accounting: Nano Banana Pro charges flat per image. We don't
+    // route through litellm here (image gen is direct-SDK), so we mirror the
+    // scene-image flow: hold up-front, refund on failure, commit + record on
+    // success. Without this the catalog generator would burn credits silently.
+    const { holdCredits, commitHold, refundHold, InsufficientCreditsError } =
+      await import('@/lib/credits/credit-service');
+    const { estimateImageCost } = await import('@/lib/inngest/pricing');
+    const { recordUsage } = await import('@/lib/inngest/usage-tracker');
+
+    const imageModel = 'gemini-3-pro-image-preview';
+    const costUsd = Number((estimateImageCost(imageModel) ?? 0).toFixed(6));
+
+    let holdTxId: string | undefined;
+    try {
+      const hold = await holdCredits({
+        user_id: ctx.userId,
+        operation: 'image_gen',
+        provider_cost_usd: costUsd,
+        provider: imageModel,
+        model: imageModel,
+        ref_kind: parsedInput.kind,
+        ref_id: parsedInput.projectId,
+        description: `Generate catalog ${parsedInput.kind} image (${imageModel})`,
+        metadata: {
+          kind: parsedInput.kind,
+          name: parsedInput.name,
+          reference_count: parsedInput.referenceImages.length,
+        },
+      });
+      holdTxId = hold.tx_id;
+    } catch (err) {
+      if (err instanceof InsufficientCreditsError) {
+        throw new Error(err.message);
+      }
+      throw err;
+    }
+
+    const generator = new NanoBananaSceneImageGenerator({
+      userId: ctx.userId,
+      seriesId: parsedInput.projectId,
+      traceId,
+    });
+
+    // Refs arrive as short HTTPS URLs (uploaded client-side via the
+    // /api/catalog/upload-image route, or picked from the library which
+    // already serves HTTPS). No data-URL conversion needed here.
+    let imageUrl: string;
+    try {
+      const out = await generator.generate({
+        prompt,
+        aspectRatio: '9:16',
+        references: parsedInput.referenceImages.map((url, i) => ({
+          imageUrl: url,
+          label: `ref-${i + 1}`,
+          description: '',
+          kind: parsedInput.kind,
+        })),
+      });
+      // Materialise the generated image as a storage ref before shipping
+      // it back (a multi-MB data URL would trip React's _arraySizeLimit).
+      // The client receives an absolute URL for immediate render; if it
+      // patches the entity later, persistCatalogImageUrl re-derives the
+      // ref before writing to DB.
+      const persistedRef = await persistCatalogImageUrl(
+        out.imageUrl,
+        ctx.userId,
+        `catalog-${parsedInput.kind}`,
+      );
+      const { resolveStorageUrl } = await import('@/lib/storage/storage-ref');
+      imageUrl = resolveStorageUrl(persistedRef) ?? out.imageUrl;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur inconnue';
+      if (holdTxId) {
+        await refundHold({
+          user_id: ctx.userId,
+          hold_tx_id: holdTxId,
+          reason: `Refund: catalog image gen failed (${msg.slice(0, 200)})`,
+          metadata: { project_id: parsedInput.projectId, model: imageModel },
+        }).catch((e) => console.error('[refund-hold] catalog-image', e));
+      }
+      await recordUsage({
+        user_id: ctx.userId,
+        series_id: parsedInput.projectId,
+        provider: imageModel,
+        model: imageModel,
+        operation: 'image_gen',
+        status: 'error',
+        error_message: msg,
+        metadata: { kind: parsedInput.kind, name: parsedInput.name },
+      });
+      throw new Error(msg);
+    }
+
+    await recordUsage({
+      user_id: ctx.userId,
+      series_id: parsedInput.projectId,
+      provider: imageModel,
+      model: imageModel,
+      operation: 'image_gen',
+      cost_usd: costUsd,
+      status: 'success',
+      metadata: { kind: parsedInput.kind, name: parsedInput.name },
+    });
+
+    if (holdTxId) {
+      await commitHold({
+        user_id: ctx.userId,
+        hold_tx_id: holdTxId,
+        actual_usd_cost: costUsd,
+        operation: 'image_gen',
+        description: `Settle catalog image gen ${parsedInput.projectId}`,
+        metadata: {
+          project_id: parsedInput.projectId,
+          kind: parsedInput.kind,
+          model: imageModel,
+        },
+      }).catch((e) => console.error('[commit-hold] catalog-image', e));
+    }
+
+    return { imageUrl };
   });
 
 // ---------------------------------------------------------------------------

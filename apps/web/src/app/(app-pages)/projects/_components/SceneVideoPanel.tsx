@@ -62,6 +62,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import { VideoTrimDialog } from './VideoTrimDialog';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -650,6 +651,8 @@ export function SceneVideoPanel({
               aspectRatio="9:16"
               resolution={resolution as '480p' | '720p' | '1080p' | undefined}
               providerHint={providerId}
+              startImageUrl={startImageUrl}
+              endImageUrl={endImageUrl}
             />
             <Button
               type="button"
@@ -714,6 +717,7 @@ export function SceneVideoPanel({
                   <Wand2 className="mr-1 size-3" />
                 )}
                 {actionPlan.trim() ? 'Régénérer' : 'Générer le plan'}
+                <ActionCostHint feature="generate_action_plan" />
               </Button>
             </div>
             <MentionTextarea

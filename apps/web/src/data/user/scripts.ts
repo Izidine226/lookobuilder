@@ -1,7 +1,7 @@
 'use server';
 
 import { authActionClient } from '@/lib/safe-action';
-import { GoogleGenAI } from '@google/genai';
+import { callGatewayChatForUser } from '@/lib/credits/gateway-text';
 import { z } from 'zod';
 
 /**
@@ -9,6 +9,9 @@ import { z } from 'zod';
  * Kept separate from the image generator: text prompts are cheaper / faster
  * to iterate on, so we use a Flash model here. Image generation uses
  * Nano Banana Pro (gemini-3-pro-image-preview) via another server action.
+ *
+ * Routed through the LiteLLM gateway so each call is metered against the
+ * caller's credit ledger via the webhook.
  */
 
 const SCRIPT_MODEL = 'gemini-2.5-flash';
@@ -23,31 +26,26 @@ const generateScriptSchema = z.object({
 
 export const generateScriptAction = authActionClient
   .schema(generateScriptSchema)
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error(
-        'GEMINI_API_KEY manquant dans .env.local — impossible de générer le script.',
-      );
-    }
-
-    const ai = new GoogleGenAI({ apiKey });
-
+  .action(async ({ parsedInput, ctx }) => {
     const systemInstruction = buildSystemInstruction(parsedInput);
     const userMessage = buildUserMessage(parsedInput);
 
     try {
-      const response = await ai.models.generateContent({
-        model: SCRIPT_MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        config: {
-          systemInstruction,
+      const response = await callGatewayChatForUser({
+        userId: ctx.userId,
+        feature: 'generate_script',
+        request: {
+          model: SCRIPT_MODEL,
           temperature: 0.85,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: userMessage },
+          ],
         },
       });
 
-      const text = response.text;
-      if (!text || text.trim().length === 0) {
+      const text = response.choices[0]?.message?.content ?? '';
+      if (!text.trim()) {
         throw new Error('Réponse vide du modèle.');
       }
       return text.trim();

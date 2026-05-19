@@ -27,7 +27,6 @@ import {
 import { recordUsage } from "@/lib/inngest/usage-tracker";
 import { logger, newTraceId } from "@/lib/logging/logger";
 import { createSupabaseClient } from "@/supabase-clients/server";
-import { GoogleGenAI, Type } from "@google/genai";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
@@ -41,7 +40,17 @@ import {
 } from "@/app/(app-pages)/storyboards/_domain/ai-registry";
 import type { EditImageReference } from "@/app/(app-pages)/projects/_domain/image-editor";
 import { compileSceneToOmni } from "@/app/(app-pages)/projects/_domain/omni-compiler";
+import { compileScene } from "@/app/(app-pages)/projects/_domain/scene-compiler";
+import type {
+  CompilerCharacter,
+  CompilerLocation,
+} from "@/app/(app-pages)/projects/_domain/scene-compiler";
+import { renderForNanoBanana } from "@/app/(app-pages)/projects/_domain/scene-image-renderers/nano-banana";
 import { translateToEnglish } from "@/app/(app-pages)/projects/_domain/translate-to-english";
+import {
+  callGatewayChatForUser,
+  generateJsonForUser,
+} from "@/lib/credits/gateway-text";
 import { NanoBananaSceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator";
 import { OpenAISceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/openai-scene-generator";
 import { GeminiPromptEnhancer } from "@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer";
@@ -553,14 +562,9 @@ export const enrichSceneAction = authActionClient
       styleId: z.string(),
     }),
   )
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-
+  .action(async ({ parsedInput, ctx }) => {
     const style = stylePresetById(parsedInput.styleId);
     if (!style) throw new Error(`Style inconnu : ${parsedInput.styleId}`);
-
-    const ai = new GoogleGenAI({ apiKey });
 
     const systemInstruction = [
       "Tu es script-doctor. Tu reçois l'action et le dialogue d'une scène et tu les RÉÉCRIS dans le style imposé.",
@@ -587,26 +591,32 @@ export const enrichSceneAction = authActionClient
     ].join("\n");
 
     try {
-      const response = await ai.models.generateContent({
-        model: MODEL,
-        contents: [{ role: "user", parts: [{ text: userMessage }] }],
-        config: {
+      const parsed = await generateJsonForUser<{
+        action: string;
+        dialogue: string;
+      }>({
+        userId: ctx.userId,
+        feature: "enrich_scene",
+        scope: { scene_id: parsedInput.sceneId },
+        request: {
+          model: MODEL,
           systemInstruction,
+          userMessage,
           temperature: 0.3,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              action: { type: Type.STRING },
-              dialogue: { type: Type.STRING },
+          jsonSchema: {
+            name: "EnrichedScene",
+            schema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["action", "dialogue"],
+              properties: {
+                action: { type: "string" },
+                dialogue: { type: "string" },
+              },
             },
-            required: ["action", "dialogue"],
           },
         },
       });
-      const text = response.text;
-      if (!text) throw new Error("Réponse vide.");
-      const parsed = JSON.parse(text) as { action: string; dialogue: string };
       return parsed;
     } catch (err) {
       throw new Error(
@@ -631,11 +641,8 @@ export const enrichSceneAction = authActionClient
 
 export const translatePromptAction = authActionClient
   .schema(z.object({ text: z.string().min(1).max(20_000) }))
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-    const ai = new GoogleGenAI({ apiKey });
-    const translated = await translateToEnglish(ai, parsedInput.text);
+  .action(async ({ parsedInput, ctx }) => {
+    const translated = await translateToEnglish(ctx.userId, parsedInput.text);
     return { translated };
   });
 
@@ -659,12 +666,8 @@ export const adaptSceneAction = authActionClient
       previousSceneId: z.string().uuid().optional(),
     }),
   )
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-
+  .action(async ({ parsedInput, ctx }) => {
     const style = stylePresetById(parsedInput.styleId);
-    const ai = new GoogleGenAI({ apiKey });
 
     // Pull the previous scene as context if the caller provided its id.
     // We deliberately load it server-side rather than trusting the client
@@ -774,44 +777,47 @@ export const adaptSceneAction = authActionClient
     console.log("— USER MESSAGE:\n" + userMessage);
 
     try {
-      const response = await ai.models.generateContent({
-        // Use the reasoning model: this rewrite must arbitrate between user
-        // instruction, continuity rules, and dialogue logic — Flash short-
-        // circuits to a lazy reorder.
-        model: MODEL_REASONING,
-        contents: [{ role: "user", parts: [{ text: userMessage }] }],
-        config: {
-          systemInstruction,
-          temperature: 0.3,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              action: { type: Type.STRING },
-              dialogue: { type: Type.STRING },
-              actionPlan: { type: Type.STRING },
-              openingBeatSeconds: { type: Type.NUMBER },
-              closingBeatSeconds: { type: Type.NUMBER },
-            },
-            required: [
-              "action",
-              "dialogue",
-              "actionPlan",
-              "openingBeatSeconds",
-              "closingBeatSeconds",
-            ],
-          },
-        },
-      });
-      const text = response.text;
-      if (!text) throw new Error("Réponse vide.");
-      const parsed = JSON.parse(text) as {
+      // Reasoning model: this rewrite must arbitrate between user
+      // instruction, continuity rules, and dialogue logic — Flash
+      // short-circuits to a lazy reorder.
+      const parsed = await generateJsonForUser<{
         action: string;
         dialogue: string;
         actionPlan: string;
         openingBeatSeconds: number;
         closingBeatSeconds: number;
-      };
+      }>({
+        userId: ctx.userId,
+        feature: "adapt_scene",
+        scope: { scene_id: parsedInput.sceneId },
+        request: {
+          model: MODEL_REASONING,
+          systemInstruction,
+          userMessage,
+          temperature: 0.3,
+          jsonSchema: {
+            name: "AdaptedScene",
+            schema: {
+              type: "object",
+              additionalProperties: false,
+              required: [
+                "action",
+                "dialogue",
+                "actionPlan",
+                "openingBeatSeconds",
+                "closingBeatSeconds",
+              ],
+              properties: {
+                action: { type: "string" },
+                dialogue: { type: "string" },
+                actionPlan: { type: "string" },
+                openingBeatSeconds: { type: "number" },
+                closingBeatSeconds: { type: "number" },
+              },
+            },
+          },
+        },
+      });
       // Force @-prefix on cast names in the plan, in case the LLM forgot.
       parsed.actionPlan = ensureAtMentions(parsed.actionPlan, parsedInput.cast);
       parsed.openingBeatSeconds = clampBeat(parsed.openingBeatSeconds);
@@ -889,14 +895,10 @@ export const generateActionPlanAction = authActionClient
       previousSceneId: z.string().uuid().optional(),
     }),
   )
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-
+  .action(async ({ parsedInput, ctx }) => {
     const style = parsedInput.styleId
       ? stylePresetById(parsedInput.styleId)
       : null;
-    const ai = new GoogleGenAI({ apiKey });
 
     // Pull the previous scene if requested. Server-side load avoids
     // trusting the client to forward a possibly-stale snapshot.
@@ -1017,18 +1019,21 @@ export const generateActionPlanAction = authActionClient
     const userParts: Array<{ text: string }> = [{ text: userMessage }];
 
     try {
-      const response = await ai.models.generateContent({
-        model: MODEL,
-        contents: [{ role: "user", parts: userParts }],
-        config: {
-          systemInstruction,
+      const response = await callGatewayChatForUser({
+        userId: ctx.userId,
+        feature: "generate_action_plan",
+        request: {
+          model: MODEL,
           temperature: 0.4,
-          maxOutputTokens: 2048,
-          thinkingConfig: { thinkingBudget: 0 },
+          max_tokens: 2048,
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: userParts[0].text },
+          ],
         },
       });
-      const text = response.text;
-      if (!text) throw new Error("Réponse vide.");
+      const text = response.choices[0]?.message?.content ?? "";
+      if (!text.trim()) throw new Error("Réponse vide.");
       const parsed = { actionPlan: text.trim() };
       // Post-process step 1 : force @-prefix on every catalog name that
       // appears in the plan (Gemini sometimes drops it).
@@ -1462,6 +1467,61 @@ export const insertSceneAfterAction = authActionClient
     return { sceneId: (inserted as { id: string }).id };
   });
 
+export const appendSceneToEpisodeAction = authActionClient
+  .schema(
+    z.object({
+      episodeId: z.string().uuid(),
+    }),
+  )
+  .action(async ({ parsedInput, ctx }) => {
+    const supabase = await createSupabaseClient();
+
+    const { data: ep, error: epErr } = await supabase
+      .from("episodes")
+      // biome-ignore lint/suspicious/noExplicitAny: cols pending gen-types
+      .select("id, series_id" as any)
+      .eq("id", parsedInput.episodeId)
+      .maybeSingle();
+    if (epErr) throw new Error(epErr.message);
+    if (!ep) throw new Error("Épisode introuvable.");
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const episode = ep as any;
+
+    const { data: lastScene } = await supabase
+      .from("scenes")
+      // biome-ignore lint/suspicious/noExplicitAny: cols pending gen-types
+      .select("order_index, location_id" as any)
+      // biome-ignore lint/suspicious/noExplicitAny: episode_id col
+      .eq("episode_id" as any, parsedInput.episodeId)
+      .order("order_index" as any, { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    // biome-ignore lint/suspicious/noExplicitAny: untyped row
+    const last = lastScene as any;
+    const nextOrder = last ? (last.order_index as number) + 1 : 0;
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from("scenes")
+      .insert({
+        title: "Nouvelle scène",
+        action: "",
+        dialogue: "",
+        script: "",
+        series_id: episode.series_id,
+        owner_id: ctx.userId,
+        location_id: last?.location_id ?? null,
+        // biome-ignore lint/suspicious/noExplicitAny: episode_id col
+        episode_id: parsedInput.episodeId,
+        order_index: nextOrder,
+      } as any)
+      .select("id")
+      .single();
+    if (insertErr) throw new Error(`insert scene: ${insertErr.message}`);
+
+    revalidatePath(`/projects/${episode.series_id}`);
+    return { sceneId: (inserted as { id: string }).id };
+  });
+
 export const splitSceneAction = authActionClient
   .schema(
     z.object({
@@ -1671,64 +1731,40 @@ export const generateSceneImagesAction = authActionClient
       };
     }
 
-    // 4. Compile Omni prompt for the LLM (same compiler the UI uses live).
-    const omni = compileSceneToOmni({
+    // 4. Compile the scene into the neutral IR. The compiler resolves
+    //    @mentions to {{ref:<id>}} tokens with Unicode word boundaries —
+    //    same treatment for characters AND locations. Renderers anchor
+    //    references by stable id so the references→prompt alignment can't
+    //    drift the way it did in commit 92ca1e9.
+    const compilerCharacters: CompilerCharacter[] = characters.map((c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description,
+      imageUrl: c.imageUrl,
+    }));
+    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
+    const compilerLocations: CompilerLocation[] = ((locsRes.data ?? []) as any[]).map(
+      (l) => ({
+        id: l.id,
+        name: l.name,
+        description: l.description ?? "",
+        imageUrl: l.image_url ?? null,
+      }),
+    );
+    const compiledScene = compileScene({
       action: scene.action ?? "",
       actionPlan: scene.action_plan ?? "",
       dialogue: scene.dialogue ?? "",
-      characters: characters.map((c) => ({
-        id: c.id,
-        name: c.name,
-        description: c.description,
-        imageUrl: c.imageUrl,
-        visualDescriptor: c.visualDescriptor,
-      })),
+      characters: compilerCharacters,
+      locations: compilerLocations,
       style: stylePresetById(styleId) ?? null,
       context: sceneContext,
     });
 
-    if (!omni.prompt) {
+    if (!compiledScene.action.trim() && !compiledScene.actionPlan.trim()) {
       throw new Error(
         "La scène est vide — écris au moins l'action avant de générer.",
       );
-    }
-
-    // 4. Build the reference list. Only characters/locations actually
-    //    mentioned in the scene get their photos attached, in order of
-    //    first appearance, to keep the multimodal payload focused.
-    //    Includes action_plan so a character introduced only in the
-    //    camera plan still gets its photo through to the generator.
-    const haystack =
-      `${scene.action ?? ""}\n${scene.action_plan ?? ""}\n${scene.dialogue ?? ""}`.toLowerCase();
-    const usedRefs: SceneKeyframeReference[] = [];
-    const charsByOrder = [...characters]
-      .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
-      .sort((a, b) => {
-        const ia = haystack.indexOf(a.name.toLowerCase());
-        const ib = haystack.indexOf(b.name.toLowerCase());
-        return ia - ib;
-      });
-    for (const c of charsByOrder) {
-      if (!c.imageUrl) continue;
-      usedRefs.push({
-        label: c.name,
-        description: c.description,
-        imageUrl: c.imageUrl,
-        kind: "character",
-      });
-    }
-
-    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-    const locations = ((locsRes.data ?? []) as any[]).filter(
-      (l) => l.image_url && haystack.includes(l.name.toLowerCase()),
-    );
-    for (const l of locations) {
-      usedRefs.push({
-        label: l.name,
-        description: l.description ?? "",
-        imageUrl: l.image_url,
-        kind: "location",
-      });
     }
 
     // 4b. Continuity anchor: when generating the END frame and a start
@@ -1737,50 +1773,6 @@ export const generateSceneImagesAction = authActionClient
     //     inventing a disconnected closing image (test report §1).
     const startImageForContinuity: string | null =
       parsedInput.frame === "end" ? (scene.start_image_url ?? null) : null;
-    if (startImageForContinuity) {
-      // Push at the FRONT so the continuity image is "Image 1" in the
-      // legend — the model gives the first reference the most weight, and
-      // we want the spatial anchor to dominate over identity refs.
-      usedRefs.unshift({
-        label: "Image de départ — continuité spatiale",
-        description:
-          "Frame validée du début de ce même plan. Mêmes personnages / décor / lumière / cadrage.",
-        imageUrl: startImageForContinuity,
-        kind: "continuity",
-      });
-    }
-
-    // 4c. Hard cap on the number of reference images. Beyond ~4 refs Nano
-    //     Banana Pro starts losing identity / setting consistency (test
-    //     report §4 — "perte de contexte à partir de la scène 5"). We
-    //     prioritize: continuity > characters by order of appearance >
-    //     locations. Anything beyond MAX_REFS gets dropped, with a warning
-    //     in the logs so we can tune.
-    const MAX_REFS = 4;
-    if (usedRefs.length > MAX_REFS) {
-      const dropped = usedRefs
-        .slice(MAX_REFS)
-        .map((r) => `${r.kind}:${r.label}`)
-        .join(", ");
-      console.warn(
-        `[SceneImage] reference cap reached — keeping first ${MAX_REFS}, dropping: ${dropped}`,
-      );
-    }
-    const cappedRefs = usedRefs.slice(0, MAX_REFS);
-
-    // Lightweight payload audit so we can spot oversize / malformed inputs
-    // when the SDK throws "fetch failed".
-    console.log("[SceneImage] generating", {
-      sceneId: parsedInput.sceneId,
-      count: parsedInput.count,
-      promptChars: omni.prompt.length,
-      refs: cappedRefs.map((r) => ({
-        kind: r.kind,
-        label: r.label,
-        urlPrefix: r.imageUrl.slice(0, 30),
-        urlLength: r.imageUrl.length,
-      })),
-    });
 
     // 5. Mark frame as generating BEFORE the call so the UI can poll/show.
     await updateSceneImage(supabase, parsedInput.sceneId, {
@@ -1831,23 +1823,68 @@ export const generateSceneImagesAction = authActionClient
       ? `${frameHint}\n${effectiveHint}`
       : frameHint;
 
-    // Translate the Omni prompt + the frame hint into English. Nano Banana
-    // Pro produces noticeably tighter compositions on English cinematic
-    // prompts. The translator preserves Omni tags (<<<element_N>>>,
-    // <<<image_N>>>) and shot codes verbatim.
-    const apiKeyT = process.env.GEMINI_API_KEY;
-    if (!apiKeyT) throw new Error("GEMINI_API_KEY manquant.");
-    const translatorPhase1 = new GoogleGenAI({ apiKey: apiKeyT });
-    const [omniPromptEn, hintEn] = await Promise.all([
-      translateToEnglish(translatorPhase1, omni.prompt),
-      translateToEnglish(translatorPhase1, hintWithFrame),
+    // Translate the IR text fields + the frame hint into English. Nano
+    // Banana Pro produces noticeably tighter compositions on English
+    // cinematic prompts. The translator preserves {{ref:UUID}} tokens (and
+    // shot codes) verbatim — see translate-to-english.ts.
+    const [actionEn, planEn, hintEn] = await Promise.all([
+      translateToEnglish(ctx.userId, compiledScene.action),
+      translateToEnglish(ctx.userId, compiledScene.actionPlan),
+      translateToEnglish(ctx.userId, hintWithFrame),
     ]);
+    const translatedScene = {
+      ...compiledScene,
+      action: actionEn,
+      actionPlan: planEn,
+    };
 
-    console.log("\n=== [generateSceneImagesAction] OMNI (EN) ===");
-    console.log(omniPromptEn);
-    console.log("\n=== [generateSceneImagesAction] HINT (EN) ===");
-    console.log(hintEn);
+    // 4c. Render the final prompt for Nano Banana. The renderer owns the
+    //     reference ordering (continuity first, then catalog in scene
+    //     order) and anchors every reference in the prose by stable refId
+    //     — no more drift between legend and scene text.
+    const rendered = renderForNanoBanana(translatedScene, {
+      aspectRatio: "9:16",
+      hint: hintEn,
+      continuity: startImageForContinuity
+        ? { imageUrl: startImageForContinuity }
+        : undefined,
+    });
+
+    // 4d. Hard cap on the number of reference images. Beyond ~4 refs Nano
+    //     Banana Pro starts losing identity / setting consistency (test
+    //     report §4 — "perte de contexte à partir de la scène 5"). The
+    //     renderer puts continuity first, then catalog in scene order, so
+    //     a simple head-slice preserves the right priority.
+    const MAX_REFS = 4;
+    if (rendered.references.length > MAX_REFS) {
+      const dropped = rendered.references
+        .slice(MAX_REFS)
+        .map((r) => `${r.kind}:${r.label}`)
+        .join(", ");
+      console.warn(
+        `[SceneImage] reference cap reached — keeping first ${MAX_REFS}, dropping: ${dropped}`,
+      );
+    }
+    const cappedRefs = rendered.references
+      .slice(0, MAX_REFS)
+      .map((r) => ({
+        label: r.label,
+        description: r.description,
+        imageUrl: r.imageUrl,
+        kind: r.kind,
+      } satisfies SceneKeyframeReference));
+
+    console.log("\n=== [generateSceneImagesAction] PROMPT (EN) ===");
+    console.log(rendered.prompt);
+    console.log("\n=== [generateSceneImagesAction] REFERENCES ===");
+    console.log(
+      cappedRefs.map((r) => `${r.kind}: ${r.label}`).join("\n") ||
+        "(no references)",
+    );
     console.log("=== [generateSceneImagesAction] END ===\n");
+    for (const w of compiledScene.warnings) {
+      console.warn(`[SceneImage] compiler warning: ${w}`);
+    }
 
     const sceneImageGenerator = new NanoBananaSceneImageGenerator({
       userId: ctx.userId,
@@ -1895,10 +1932,12 @@ export const generateSceneImagesAction = authActionClient
       outputs = await Promise.all(
         Array.from({ length: parsedInput.count }, () =>
           defaultSceneImageGenerator.generate({
-            prompt: omniPromptEn,
+            // rendered.prompt is the final prompt — system instructions,
+            // legend, continuity block, scene description, hint and style
+            // guide are already inlined by renderForNanoBanana.
+            prompt: rendered.prompt,
             references: cappedRefs,
             aspectRatio: "9:16",
-            hint: hintEn,
           }),
         ),
       );
@@ -2060,23 +2099,12 @@ export const enhanceImagePromptAction = authActionClient
       .map((c) => (c as { name: string | null }).name)
       .filter((n): n is string => Boolean(n));
 
-    // Mint/fetch the user's LiteLLM virtual key so the call gets routed
-    // through the gateway and the cron sync attributes the spend back
-    // to them. Best-effort — falls back to direct SDK if the gateway
-    // isn't configured (e.g. local dev without docker compose up).
-    let litellmKey: string | null = null;
-    try {
-      const { ensureLiteLlmKey } = await import("@/lib/credits/litellm-keys");
-      const provisioned = await ensureLiteLlmKey(ctx.userId);
-      litellmKey = provisioned.litellm_key;
-    } catch (err) {
-      console.warn(
-        "[enhanceImagePromptAction] LiteLLM key unavailable, using SDK:",
-        err,
-      );
-    }
+    // Mint/fetch the user's LiteLLM virtual key — gateway-only path, no
+    // SDK fallback. Failure here is fatal (the gateway is the meter).
+    const { ensureLiteLlmKey } = await import("@/lib/credits/litellm-keys");
+    const { litellm_key } = await ensureLiteLlmKey(ctx.userId);
     const promptEnhancer: PromptEnhancer = new GeminiPromptEnhancer({
-      litellmKey,
+      litellmKey: litellm_key,
       userId: ctx.userId,
     });
     const result = await promptEnhancer.enhance({
@@ -2225,12 +2253,14 @@ async function generateSceneImagesCore(
   // Translate to English for Nano Banana — same rationale as the
   // single-scene action above. Tags survive thanks to the translator's
   // strict preservation rule.
-  const apiKeyB = process.env.GEMINI_API_KEY;
-  if (!apiKeyB) throw new Error("GEMINI_API_KEY manquant.");
-  const translatorBulk = new GoogleGenAI({ apiKey: apiKeyB });
+  if (!userId) {
+    throw new Error(
+      "userId requis pour la traduction (route gateway pour métrer les crédits).",
+    );
+  }
   const [omniPromptEn, hintEn] = await Promise.all([
-    translateToEnglish(translatorBulk, omni.prompt),
-    translateToEnglish(translatorBulk, hintWithFrame),
+    translateToEnglish(userId, omni.prompt),
+    translateToEnglish(userId, hintWithFrame),
   ]);
 
   const sceneImageGenerator = new NanoBananaSceneImageGenerator({
@@ -3081,9 +3111,6 @@ export const animateSceneAction = authActionClient
     //    Dialogue / References. On rajoute en queue une timeline par tour
     //    de parole (en EN) pour aider Kling à pacer la parole + une directive
     //    audio finale.
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-    const translator = new GoogleGenAI({ apiKey });
     const dialogueRawFr = (scene.dialogue ?? "").trim();
     // Resolve the provider early so we can decide whether to denormalise.
     // Providers that consume Omni grammar natively (Kling v3 Omni) keep
@@ -3109,12 +3136,12 @@ export const animateSceneAction = authActionClient
       .map((c) => c.visualDescriptor as string);
 
     const [omniPromptForVideo, dialogueEn] = await Promise.all([
-      translateToEnglish(translator, omniPromptForVideoFr).catch((e) => {
+      translateToEnglish(ctx.userId, omniPromptForVideoFr).catch((e) => {
         console.warn("Translation failed for omni prompt:", e);
         return omniPromptForVideoFr;
       }),
       dialogueRawFr && videoLanguage === "en"
-        ? translateToEnglish(translator, dialogueRawFr).catch((e) => {
+        ? translateToEnglish(ctx.userId, dialogueRawFr).catch((e) => {
             console.warn("Translation failed for dialogue:", e);
             return dialogueRawFr;
           })
@@ -3127,7 +3154,7 @@ export const animateSceneAction = authActionClient
       descriptorsToTranslate.map(async (d) => {
         if (translationCache.has(d)) return translationCache.get(d)!;
         try {
-          const t = await translateToEnglish(translator, d);
+          const t = await translateToEnglish(ctx.userId, d);
           translationCache.set(d, t);
           return t;
         } catch (e) {
@@ -3554,10 +3581,6 @@ export const animateEpisodeAction = authActionClient
     const aspectRatio = parsedInput.aspectRatio ?? "9:16";
     const duration = parsedInput.durationSeconds ?? 10;
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-    const translator = new GoogleGenAI({ apiKey });
-
     // Pre-translate all character visual descriptors for the entire episode
     const descriptorsToTranslate = characters
       .filter((c) => c.visualDescriptor)
@@ -3569,7 +3592,7 @@ export const animateEpisodeAction = authActionClient
         descriptorsToTranslate.map(async (d) => {
           if (translationCache.has(d)) return translationCache.get(d)!;
           try {
-            const t = await translateToEnglish(translator, d);
+            const t = await translateToEnglish(ctx.userId, d);
             translationCache.set(d, t);
             return t;
           } catch (e) {
@@ -3613,9 +3636,9 @@ export const animateEpisodeAction = authActionClient
             const videoLanguage = scene.video_language ?? "en";
 
             const [omniPromptForVideo, dialogueEn] = await Promise.all([
-              translateToEnglish(translator, omniPromptForVideoFr),
+              translateToEnglish(ctx.userId, omniPromptForVideoFr),
               dialogueRawFr && videoLanguage === "en"
-                ? translateToEnglish(translator, dialogueRawFr)
+                ? translateToEnglish(ctx.userId, dialogueRawFr)
                 : Promise.resolve(dialogueRawFr),
             ]);
             const { buildDialogueTimeline, renderTimelinePrompt } =
@@ -3971,12 +3994,8 @@ export const generateDialogueAction = authActionClient
       sceneTitle: z.string().optional(),
     }),
   )
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-
+  .action(async ({ parsedInput, ctx }) => {
     const style = stylePresetById(parsedInput.styleId);
-    const ai = new GoogleGenAI({ apiKey });
 
     const cast = parsedInput.characters
       .map((c) =>
@@ -4023,25 +4042,27 @@ export const generateDialogueAction = authActionClient
       .join("\n");
 
     try {
-      const response = await ai.models.generateContent({
-        model: MODEL,
-        contents: [{ role: "user", parts: [{ text: userMessage }] }],
-        config: {
+      const parsed = await generateJsonForUser<{ dialogue: string }>({
+        userId: ctx.userId,
+        feature: "generate_dialogue",
+        request: {
+          model: MODEL,
           systemInstruction,
+          userMessage,
           temperature: 0.4,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              dialogue: { type: Type.STRING },
+          jsonSchema: {
+            name: "GeneratedDialogue",
+            schema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["dialogue"],
+              properties: {
+                dialogue: { type: "string" },
+              },
             },
-            required: ["dialogue"],
           },
         },
       });
-      const text = response.text;
-      if (!text) throw new Error("Réponse vide.");
-      const parsed = JSON.parse(text) as { dialogue: string };
       return parsed;
     } catch (err) {
       throw new Error(
@@ -4082,12 +4103,7 @@ export const sequenceSceneAction = authActionClient
       cast: z.array(z.string()).default([]),
     }),
   )
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-
-    const ai = new GoogleGenAI({ apiKey });
-
+  .action(async ({ parsedInput, ctx }) => {
     const systemInstruction = buildDirectorSystemInstruction(parsedInput.cast);
     const userMessage = [
       "Action :",
@@ -4100,50 +4116,53 @@ export const sequenceSceneAction = authActionClient
     ].join("\n");
 
     try {
-      const response = await ai.models.generateContent({
-        model: MODEL,
-        contents: [{ role: "user", parts: [{ text: userMessage }] }],
-        config: {
-          systemInstruction,
-          temperature: 0.2,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              beats: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    action: { type: Type.STRING },
-                    dialogue: { type: Type.STRING },
-                    shotPlan: {
-                      type: Type.STRING,
-                      enum: [...SHOT_TAG_IDS],
-                    },
-                    subjects: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                  },
-                  required: ["action", "dialogue", "shotPlan", "subjects"],
-                },
-              },
-            },
-            required: ["beats"],
-          },
-        },
-      });
-      const text = response.text;
-      if (!text) throw new Error("Réponse vide.");
-      const parsed = JSON.parse(text) as {
+      const parsed = await generateJsonForUser<{
         beats: Array<{
           action: string;
           dialogue: string;
           shotPlan: string;
           subjects: string[];
         }>;
-      };
+      }>({
+        userId: ctx.userId,
+        feature: "sequence_scene",
+        request: {
+          model: MODEL,
+          systemInstruction,
+          userMessage,
+          temperature: 0.2,
+          jsonSchema: {
+            name: "SceneSequence",
+            schema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["beats"],
+              properties: {
+                beats: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["action", "dialogue", "shotPlan", "subjects"],
+                    properties: {
+                      action: { type: "string" },
+                      dialogue: { type: "string" },
+                      shotPlan: {
+                        type: "string",
+                        enum: [...SHOT_TAG_IDS],
+                      },
+                      subjects: {
+                        type: "array",
+                        items: { type: "string" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
       return parsed;
     } catch (err) {
       throw new Error(

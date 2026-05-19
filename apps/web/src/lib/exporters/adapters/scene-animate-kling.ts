@@ -44,26 +44,9 @@ class SceneAnimateKlingAdapter
 
     const fields: ExportField[] = [];
 
-    // 1. Motion prompt (EN) — main input
-    fields.push({
-      id: "prompt",
-      label: "Prompt (EN)",
-      kind: "text",
-      value: p.motionPrompt,
-      targetUI: "Champ 'Description' / 'Prompt' au centre",
-    });
+    // ── Images d'abord (le plus visuel) ──────────────────────────────
 
-    // 1b. FR variant (debug / si la plateforme accepte FR)
-    if (p.motionPromptFr && p.motionPromptFr !== p.motionPrompt) {
-      fields.push({
-        id: "prompt_fr",
-        label: "Prompt (FR — référence / debug)",
-        kind: "text",
-        value: p.motionPromptFr,
-      });
-    }
-
-    // 2. Start frame (obligatoire pour Kling i2v)
+    // 1. Start frame (obligatoire pour Kling i2v)
     fields.push({
       id: "start_image",
       label: "Image de départ",
@@ -73,7 +56,7 @@ class SceneAnimateKlingAdapter
       targetUI: "Slot 'First frame'",
     });
 
-    // 3. End frame (optionnel — déclenche le mode Multi-frame)
+    // 2. End frame (optionnel — déclenche le mode Multi-frame)
     if (p.endImageUrl) {
       fields.push({
         id: "end_image",
@@ -85,13 +68,19 @@ class SceneAnimateKlingAdapter
       });
     }
 
-    // 4. Character references (jusqu'à 4 sur Kling Pro)
+    // 3. Character references (jusqu'à 4 sur Kling Pro)
+    //    Pour chaque ref : image + descripteur séparé (copiable) + id
+    //    Kling library quand on l'a (utile si l'utilisateur réutilise la
+    //    même ref via l'API plus tard).
     p.references.forEach((ref, i) => {
       const slot = i + 1;
       const safeName = ref.label.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const descriptorHint = ref.visualDescriptor
+        ? ` — descripteur : « ${ref.visualDescriptor} »`
+        : "";
       fields.push({
         id: `ref_${slot}_image`,
-        label: `Référence ${slot} — ${ref.label}`,
+        label: `Référence ${slot} — ${ref.label}${descriptorHint}`,
         kind: "image",
         url: ref.url,
         filename: `${label}_ref${slot}_${safeName}.jpg`,
@@ -100,15 +89,124 @@ class SceneAnimateKlingAdapter
       if (ref.visualDescriptor) {
         fields.push({
           id: `ref_${slot}_descriptor`,
-          label: `Descripteur visuel — ${ref.label}`,
+          label: `Référence ${slot} — descripteur visuel (${ref.label})`,
           kind: "text",
           value: ref.visualDescriptor,
-          targetUI: "À ajouter au prompt si la plateforme ne lit pas les refs visuellement",
+        });
+      }
+      if (ref.libraryElementId) {
+        fields.push({
+          id: `ref_${slot}_library_id`,
+          label: `Référence ${slot} — Kling library element id (${ref.label})`,
+          kind: "text",
+          value: ref.libraryElementId,
         });
       }
     });
 
-    // 5. Parameters
+    // ── Texte ────────────────────────────────────────────────────────
+
+    // 4. Motion prompt (EN) — main text input
+    fields.push({
+      id: "prompt",
+      label: "Prompt (EN)",
+      kind: "text",
+      value: p.motionPrompt,
+      targetUI: "Champ 'Description' / 'Prompt' au centre",
+    });
+
+    // 4b. FR variant (debug / si la plateforme accepte FR)
+    if (p.motionPromptFr && p.motionPromptFr !== p.motionPrompt) {
+      fields.push({
+        id: "prompt_fr",
+        label: "Prompt (FR — référence / debug)",
+        kind: "text",
+        value: p.motionPromptFr,
+      });
+    }
+
+    // 4d. Variantes omni intermédiaires — utiles pour debug ou si
+    //     l'utilisateur veut re-tweaker une étape amont (réécrire un
+    //     bloc en FR avant traduction, par ex.). On les expose toutes
+    //     les trois, en les distinguant pour éviter la confusion.
+    if (p.omniPromptRawFr) {
+      fields.push({
+        id: "omni_raw_fr",
+        label: "Omni prompt brut (FR — pré-dénormalisation)",
+        kind: "text",
+        value: p.omniPromptRawFr,
+      });
+    }
+    if (
+      p.omniPromptForVideoFr &&
+      p.omniPromptForVideoFr !== p.omniPromptRawFr
+    ) {
+      fields.push({
+        id: "omni_denorm_fr",
+        label: "Omni prompt dénormalisé (FR — prêt pour traduction)",
+        kind: "text",
+        value: p.omniPromptForVideoFr,
+      });
+    }
+    if (
+      p.omniPromptForVideoEn &&
+      p.omniPromptForVideoEn !== p.motionPrompt
+    ) {
+      fields.push({
+        id: "omni_en",
+        label: "Omni prompt (EN — pré-injection cast lock / audio)",
+        kind: "text",
+        value: p.omniPromptForVideoEn,
+      });
+    }
+
+    // 4e. Cast lock — la liste exacte des personnages que Kling doit
+    //     verrouiller. Déjà inclus dans le motion prompt, exposé à part
+    //     pour relecture rapide.
+    if (p.castNames.length > 0) {
+      fields.push({
+        id: "cast",
+        label: "Cast (ordre des slots de référence)",
+        kind: "text",
+        value: p.castNames
+          .map((name, i) => `${i + 1}. ${name}`)
+          .join("\n"),
+      });
+    }
+
+    // 4c. Dialogue séparé — déjà inclus dans le motion prompt sous forme
+    //     de timeline, mais exposé en bloc dédié pour que l'utilisateur
+    //     puisse l'éditer / le copier indépendamment (Kling n'a pas de
+    //     champ dialogue propre, mais la lecture isolée est utile).
+    if (p.dialogueFr) {
+      fields.push({
+        id: "dialogue_fr",
+        label: "Dialogue (FR — version originale)",
+        kind: "text",
+        value: p.dialogueFr,
+      });
+    }
+    if (p.dialogueEn && p.dialogueEn !== p.dialogueFr) {
+      fields.push({
+        id: "dialogue_en",
+        label: "Dialogue (EN — traduit)",
+        kind: "text",
+        value: p.dialogueEn,
+      });
+    }
+    if (p.dialogueTimeline) {
+      fields.push({
+        id: "dialogue_timeline",
+        label: "Dialogue — timeline pour Kling (turn-by-turn windows)",
+        kind: "text",
+        value: p.dialogueTimeline,
+        targetUI:
+          "Inclus dans le prompt principal ; copié à part pour relecture / ajustement.",
+      });
+    }
+
+    // ── Paramètres ───────────────────────────────────────────────────
+
     fields.push({
       id: "duration",
       label: "Durée",
@@ -135,6 +233,15 @@ class SceneAnimateKlingAdapter
         targetUI: "Sélecteur 'Quality'",
       });
     }
+    // Langue effective de la scène — utile si l'utilisateur veut
+    // basculer l'UI Kling sur la même langue (le rendu audio peut en
+    // dépendre).
+    fields.push({
+      id: "language",
+      label: "Langue source",
+      kind: "text",
+      value: p.language,
+    });
 
     const steps: string[] = [
       `Ouvre [${this.platformLabel}](${this.platformUrl}).`,

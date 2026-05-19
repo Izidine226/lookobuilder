@@ -60,13 +60,15 @@ general_settings:
   alerting: ["webhook"]
 
 litellm_settings:
-  # Hit the webhook on success AND failure so our ledger stays accurate.
-  success_callback: ["webhook"]
-  failure_callback: ["webhook"]
-  callback_vars:
-    webhook_url: os.environ/LOOKO_WEBHOOK_URL
-    webhook_headers:
-      x-litellm-webhook-secret: os.environ/LITELLM_WEBHOOK_SECRET
+  # `generic_api` ships every completion (success + failure) to an HTTP
+  # endpoint via POST. The URL + headers come from env vars:
+  #   GENERIC_LOGGER_ENDPOINT  → our /api/litellm-webhook route
+  #   GENERIC_LOGGER_HEADERS   → "k=v,k=v" — carries the shared secret
+  # The literal name "webhook" in success_callback is reserved for Slack
+  # admin alerts (key over-budget etc.), not per-call spend logging —
+  # that's why earlier attempts produced zero webhook calls.
+  success_callback: ["generic_api"]
+  failure_callback: ["generic_api"]
 
   # Drop verbose request bodies from logs in prod.
   drop_params: True

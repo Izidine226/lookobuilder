@@ -12,6 +12,7 @@ import { Plus, Sparkles } from 'lucide-react';
 import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { geminiStoryDecomposer } from '../_domain/gemini-story-decomposer';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import { DialogueModeToggle } from './DialogueModeToggle';
 import type {
   ProjectCharacter,
@@ -225,6 +226,7 @@ export function ContinueStoryPanel({
                   {decomposition ? 'Re-générer' : 'Proposer la suite'}
                 </>
               )}
+              <ActionCostHint feature="extend_story" />
             </Button>
           </div>
         </CardContent>

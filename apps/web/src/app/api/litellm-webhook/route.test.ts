@@ -99,7 +99,7 @@ describe("LiteLLM webhook — payload guards", () => {
       ) as any,
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, skipped: "non_success" });
+    expect(await res.json()).toMatchObject({ ok: true, skipped: 1, debited: 0 });
     expect(debitCredits).not.toHaveBeenCalled();
   });
 
@@ -111,7 +111,7 @@ describe("LiteLLM webhook — payload guards", () => {
         // biome-ignore lint/suspicious/noExplicitAny: minimal req double
       ) as any,
     );
-    expect(await res.json()).toEqual({ ok: true, skipped: "no_user_id" });
+    expect(await res.json()).toMatchObject({ ok: true, skipped: 1 });
     expect(debitCredits).not.toHaveBeenCalled();
   });
 
@@ -123,7 +123,7 @@ describe("LiteLLM webhook — payload guards", () => {
         // biome-ignore lint/suspicious/noExplicitAny: minimal req double
       ) as any,
     );
-    expect(await res.json()).toEqual({ ok: true, skipped: "zero_cost" });
+    expect(await res.json()).toMatchObject({ ok: true, skipped: 1 });
     expect(debitCredits).not.toHaveBeenCalled();
   });
 });
@@ -142,7 +142,7 @@ describe("LiteLLM webhook — idempotency", () => {
         // biome-ignore lint/suspicious/noExplicitAny: minimal req double
       ) as any,
     );
-    expect(await res.json()).toEqual({ ok: true, deduped: true });
+    expect(await res.json()).toMatchObject({ ok: true, deduped: 1, debited: 0 });
     expect(debitCredits).not.toHaveBeenCalled();
   });
 });

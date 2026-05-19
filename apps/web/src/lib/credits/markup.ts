@@ -46,8 +46,18 @@ export type CreditCostBreakdown = {
 
 /**
  * Convert a USD provider cost into the credit amount we charge the user.
- * Always rounds UP so we never lose money on rounding.
+ *
+ * Rounding policy (validated 2026-05-18): integer credits with a
+ * minimum of 1 per debit. Two consequences:
+ *   - Micro-ops (translate, describe) all cost 1 cr — no fractional
+ *     debits clutter the ledger.
+ *   - Anything genuinely free (providerCostUsd === 0) stays at 0; the
+ *     floor only applies when there's a real provider cost to bill.
+ *   - The user always pays at LEAST the markup'd cost (Math.ceil) — we
+ *     never under-charge on rounding.
  */
+export const MIN_CREDITS_PER_DEBIT = 1;
+
 export function usdToCredits(
   providerCostUsd: number,
   operation: string,
@@ -55,8 +65,10 @@ export function usdToCredits(
   const markup = markupFor(operation);
   const sellingUsd = providerCostUsd * markup;
   const rawCredits = sellingUsd / CREDIT_USD_VALUE;
-  // Round UP to nearest 0.01 credit so micro-debits don't drift to zero.
-  const credits = Math.ceil(rawCredits * 100) / 100;
+  const credits =
+    providerCostUsd <= 0
+      ? 0
+      : Math.max(MIN_CREDITS_PER_DEBIT, Math.ceil(rawCredits));
   return {
     provider_cost_usd: Number(providerCostUsd.toFixed(6)),
     markup,

@@ -25,15 +25,21 @@ describe("markup — usdToCredits", () => {
     expect(breakdown.credits).toBe(25);
   });
 
-  it("rounds UP to the nearest 0.01 credit so micro-debits don't drift to zero", () => {
-    // 0.0111 * 2.5 = 0.02775 → ceil(2.775 * 100) / 100 = 2.78 credits
+  it("rounds UP to the next integer credit so micro-debits don't drift to zero", () => {
+    // 0.0111 * 2.5 = 0.02775 → ceil(2.775) = 3 credits
     const breakdown = usdToCredits(0.0111, "image_gen");
-    expect(breakdown.credits).toBe(2.78);
+    expect(breakdown.credits).toBe(3);
   });
 
-  it("never returns a negative cost even with zero input", () => {
+  it("floors every non-zero debit at 1 credit", () => {
+    // $0.00001 (a translate call) * 2.5 = $0.000025 → 0.0025 cr → 1 cr floor
+    const tiny = usdToCredits(0.00001, "text_gen");
+    expect(tiny.credits).toBe(1);
+  });
+
+  it("returns exactly 0 credits for a $0 cost (no synthetic floor)", () => {
     const breakdown = usdToCredits(0, "image_gen");
-    expect(breakdown.credits).toBeGreaterThanOrEqual(0);
+    expect(breakdown.credits).toBe(0);
   });
 });
 
@@ -49,13 +55,13 @@ describe("markup — creditsToUsd", () => {
 });
 
 describe("markup — roundtrip invariant", () => {
-  it("creditsToUsd(usdToCredits(x).credits) is at most one cent above selling price", () => {
-    // We round UP to 0.01 credit = $0.0001 selling. creditsToUsd rounds
-    // to 2 decimals, so the user-facing USD can be up to $0.005 above
-    // the exact selling price. The invariant: we don't UNDER-charge.
-    const x = 0.077;
-    const breakdown = usdToCredits(x, "video_gen");
-    const backToUsd = creditsToUsd(breakdown.credits);
-    expect(backToUsd).toBeGreaterThanOrEqual(breakdown.selling_usd - 0.01);
+  it("never under-charges: credits→USD is always ≥ true selling price", () => {
+    // Integer rounding means the gap can be up to ~$0.01 (one full
+    // credit). Invariant: the user pays at least the markup'd cost.
+    for (const cost of [0.001, 0.0077, 0.077, 0.5, 1.234]) {
+      const breakdown = usdToCredits(cost, "video_gen");
+      const backToUsd = creditsToUsd(breakdown.credits);
+      expect(backToUsd).toBeGreaterThanOrEqual(breakdown.selling_usd);
+    }
   });
 });

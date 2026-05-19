@@ -25,6 +25,10 @@ import {
   type ExportPack,
   type ExportPlatformId,
 } from '@/lib/exporters';
+// Side-effect imports — guarantee adapters register even when the
+// barrel's import gets tree-shaken in the Next.js server bundle. Add
+// one line per new adapter.
+import '@/lib/exporters/adapters/scene-animate-kling';
 import type { SceneAnimateExportInput } from '@/lib/exporters/adapters/scene-animate-kling';
 
 const sceneVideoProviderIds = Object.keys(videoProviders) as [
@@ -64,7 +68,7 @@ export const exportSceneAnimateAction = authActionClient
       providerHint: z.enum(sceneVideoProviderIds).optional(),
     }),
   )
-  .action(async ({ parsedInput }): Promise<ExportPack> => {
+  .action(async ({ parsedInput, ctx }): Promise<ExportPack> => {
     const supabase = await createSupabaseClient();
 
     const { data: row, error } = await supabase
@@ -105,6 +109,7 @@ export const exportSceneAnimateAction = authActionClient
     const aspectRatio = parsedInput.aspectRatio ?? '9:16';
 
     const pipelineOutput = await buildSceneAnimateInputs({
+      userId: ctx.userId,
       scene: {
         action: scene.action ?? null,
         action_plan: scene.action_plan ?? null,

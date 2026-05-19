@@ -28,19 +28,18 @@ export const describeCharacter = inngest.createFunction(
   async ({ event, step, runId }) => {
     const data = event.data;
 
-    if (!process.env.GEMINI_API_KEY) {
-      throw new NonRetriableError("GEMINI_API_KEY missing");
-    }
-
     const result = await step.run("gemini-describe", async () => {
-      // Try gateway path first so spend attributes back to the user.
-      let litellmKey: string | null = null;
+      // Gateway-only: mint the user's virtual key so the call lands on
+      // their credit ledger via the webhook. No SDK fallback.
+      const { ensureLiteLlmKey } = await import("@/lib/credits/litellm-keys");
+      let litellmKey: string;
       try {
-        const { ensureLiteLlmKey } = await import("@/lib/credits/litellm-keys");
         const provisioned = await ensureLiteLlmKey(data.user_id);
         litellmKey = provisioned.litellm_key;
-      } catch {
-        // SDK fallback below.
+      } catch (err) {
+        throw new NonRetriableError(
+          `LiteLLM key provisioning failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
       const describer = new GeminiCharacterDescriber({
         litellmKey,

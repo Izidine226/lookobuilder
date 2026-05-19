@@ -15,9 +15,9 @@ const pipelineOutput: SceneAnimatePipelineOutput = {
     'Wide shot of Alice and Bob entering the café.\n\nCast lock: the people in this video are ONLY Alice, Bob — exactly the subjects already visible in the input image. Do NOT introduce new persons (no waiters, no passersby, no bystanders, no doormen, no strangers). Same identities throughout the clip — keep their faces, hair and outfits identical to the input frame from start to finish.\n\nAudio: ambient soundscape matching the scene mood.',
   motionPromptFr:
     "Plan large d'Alice et Bob entrant dans le café.",
-  omniPromptRawFr: 'irrelevant',
-  omniPromptForVideoFr: 'irrelevant',
-  omniPromptForVideoEn: 'irrelevant',
+  omniPromptRawFr: 'omni-raw-fr',
+  omniPromptForVideoFr: 'omni-denorm-fr',
+  omniPromptForVideoEn: 'omni-en',
   castNames: ['Alice', 'Bob'],
   references: [
     {
@@ -38,6 +38,9 @@ const pipelineOutput: SceneAnimatePipelineOutput = {
   language: 'en',
   startImageUrl: 'https://cdn.example.com/scene-start.jpg',
   endImageUrl: 'https://cdn.example.com/scene-end.jpg',
+  dialogueFr: '',
+  dialogueEn: '',
+  dialogueTimeline: '',
 };
 
 const input: SceneAnimateExportInput = {
@@ -70,17 +73,29 @@ describe('scene-animate × kling adapter', () => {
 
     const ids = pack.fields.map((f) => f.id);
     expect(ids).toEqual([
-      'prompt',
-      'prompt_fr',
+      // Images first (most scannable). Each ref image is immediately
+      // followed by its descriptor / library id when present, so the
+      // user sees them as a group.
       'start_image',
       'end_image',
       'ref_1_image',
       'ref_1_descriptor',
+      'ref_1_library_id',
       'ref_2_image',
       'ref_2_descriptor',
+      // Then text — main prompt, FR variant, then the omni
+      // intermediates (debug / amont) and cast lock recap.
+      'prompt',
+      'prompt_fr',
+      'omni_raw_fr',
+      'omni_denorm_fr',
+      'omni_en',
+      'cast',
+      // Then params.
       'duration',
       'aspect_ratio',
       'resolution',
+      'language',
     ]);
   });
 
@@ -95,6 +110,17 @@ describe('scene-animate × kling adapter', () => {
     if (promptField?.kind === 'text') {
       expect(promptField.value).toBe(pipelineOutput.motionPrompt);
     }
+  });
+
+  it('inlines the visual descriptor in the ref image label', async () => {
+    const adapter = getAdapter<SceneAnimateExportInput>(
+      'scene_animate',
+      'kling',
+    );
+    const pack = await adapter!.build(input);
+    const ref1 = pack.fields.find((f) => f.id === 'ref_1_image');
+    expect(ref1?.label).toContain('Alice');
+    expect(ref1?.label).toContain('blonde woman, red dress');
   });
 
   it('uses safe filenames for downloads', async () => {
@@ -125,6 +151,39 @@ describe('scene-animate × kling adapter', () => {
     expect(pack.fields.find((f) => f.id === 'end_image')).toBeUndefined();
     expect(pack.steps.some((s) => s.includes('Single-frame'))).toBe(true);
     expect(pack.steps.some((s) => s.includes('Multi-frame'))).toBe(false);
+  });
+
+  it('exposes dialogue as separate copy blocks when present', async () => {
+    const adapter = getAdapter<SceneAnimateExportInput>(
+      'scene_animate',
+      'kling',
+    );
+    const pack = await adapter!.build({
+      ...input,
+      pipelineOutput: {
+        ...pipelineOutput,
+        dialogueFr: 'Alice : Bonjour Bob.\nBob : Salut Alice.',
+        dialogueEn: 'Alice: Hello Bob.\nBob: Hi Alice.',
+        dialogueTimeline:
+          '0.0-2.5s | Alice: "Hello Bob."\n2.5-5.0s | Bob: "Hi Alice."',
+      },
+    });
+    const ids = pack.fields.map((f) => f.id);
+    expect(ids).toContain('dialogue_fr');
+    expect(ids).toContain('dialogue_en');
+    expect(ids).toContain('dialogue_timeline');
+  });
+
+  it('omits dialogue blocks when the scene has no spoken lines', async () => {
+    const adapter = getAdapter<SceneAnimateExportInput>(
+      'scene_animate',
+      'kling',
+    );
+    const pack = await adapter!.build(input);
+    const ids = pack.fields.map((f) => f.id);
+    expect(ids).not.toContain('dialogue_fr');
+    expect(ids).not.toContain('dialogue_en');
+    expect(ids).not.toContain('dialogue_timeline');
   });
 
   it('emits step instructions that reference the chosen duration + ratio', async () => {

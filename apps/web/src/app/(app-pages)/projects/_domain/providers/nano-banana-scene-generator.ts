@@ -4,6 +4,12 @@
  * Server-only. Reads GEMINI_API_KEY from the env. The reference photos are
  * fed multimodally so the generated image preserves the identity of each
  * character / location across scenes.
+ *
+ * This adapter is intentionally dumb: it does NOT build prompts. The caller
+ * (scenes.ts) runs the Nano Banana renderer on the CompiledScene IR and
+ * passes the final prompt + ordered references here. The provider's only
+ * job is SDK plumbing — auth, multimodal payload assembly, logging, error
+ * surface. All prompt logic lives in scene-image-renderers/nano-banana.ts.
  */
 
 import 'server-only';
@@ -16,6 +22,7 @@ import type {
   SceneKeyframeOutput,
   SceneKeyframeReference,
 } from '../scene-image-generator';
+import { logSceneImageGeneration } from './nano-banana-generation-logger';
 
 const MODEL = 'gemini-3-pro-image-preview';
 
@@ -70,19 +77,13 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       },
     });
 
-    const aspect = input.aspectRatio ?? '9:16';
-    const userPrompt = buildPrompt(
-      input.prompt,
-      input.references,
-      aspect,
-      input.hint?.trim() ?? '',
-    );
-
-    // Build multimodal parts: text first, then each reference image inline.
+    // input.prompt is already the final, fully-formed prompt produced by the
+    // Nano Banana renderer. We do not wrap it further — doing so is what
+    // broke the references→prompt alignment in commit 92ca1e9.
     const parts: Array<
       | { text: string }
       | { inlineData: { mimeType: string; data: string } }
-    > = [{ text: userPrompt }];
+    > = [{ text: input.prompt }];
 
     for (const ref of input.references) {
       const inline = await toInlineData(ref.imageUrl);
@@ -117,6 +118,22 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
           ),
         },
       });
+      void logSceneImageGeneration({
+        sceneId: this.options.sceneId ?? null,
+        seriesId: this.options.seriesId ?? null,
+        userId: this.options.userId ?? null,
+        traceId: this.options.traceId ?? null,
+        frame: this.options.frame ?? null,
+        provider: this.id,
+        model: MODEL,
+        input,
+        error: {
+          message: msg,
+          cause: typeof cause === 'string' ? cause : cause ? JSON.stringify(cause) : null,
+          httpStatus: typeof status === 'number' ? status : null,
+        },
+        durationMs: Date.now() - startedAt,
+      });
       throw new Error(
         `Nano Banana (${MODEL}) — ${msg}${cause ? ` [${typeof cause === 'string' ? cause : JSON.stringify(cause)}]` : ''}${status ? ` [HTTP ${status}]` : ''}`,
       );
@@ -144,105 +161,51 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       if (inline?.data) {
         const mime: string = inline.mimeType ?? inline.mime_type ?? 'image/png';
         const dataUrl = `data:${mime};base64,${inline.data}`;
-        return {
+        const output: SceneKeyframeOutput = {
           imageUrl: dataUrl,
           provider: this.id,
           notes: typeof candidate?.finishReason === 'string'
             ? `finishReason=${candidate.finishReason}`
             : undefined,
         };
+        void logSceneImageGeneration({
+          sceneId: this.options.sceneId ?? null,
+          seriesId: this.options.seriesId ?? null,
+          userId: this.options.userId ?? null,
+          traceId: this.options.traceId ?? null,
+          frame: this.options.frame ?? null,
+          provider: this.id,
+          model: MODEL,
+          input,
+          result: output,
+          durationMs: Date.now() - startedAt,
+        });
+        return output;
       }
     }
 
     // No image returned: surface what the model said for debugging.
     const text = response.text ?? '';
-    throw new Error(
-      `Nano Banana n'a pas retourné d'image. ${text ? `Modèle : ${text.slice(0, 200)}` : ''}`,
-    );
+    const noImageMsg = `Nano Banana n'a pas retourné d'image. ${text ? `Modèle : ${text.slice(0, 200)}` : ''}`;
+    void logSceneImageGeneration({
+      sceneId: this.options.sceneId ?? null,
+      seriesId: this.options.seriesId ?? null,
+      userId: this.options.userId ?? null,
+      traceId: this.options.traceId ?? null,
+      frame: this.options.frame ?? null,
+      provider: this.id,
+      model: MODEL,
+      input,
+      error: { message: noImageMsg, cause: null, httpStatus: null },
+      durationMs: Date.now() - startedAt,
+    });
+    throw new Error(noImageMsg);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Prompt + helpers
+// helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Wrap the Omni-compiled prompt with explicit framing rules and a per-reference
- * legend. The order of the legend MUST match the order images are pushed into
- * the parts array — Gemini correlates by sequence.
- *
- * Critical: the keyframe is a SILENT still. Dialogue lines from the Omni
- * prompt are stripped before submission; otherwise Nano Banana renders them
- * as comic-style speech bubbles burned into the image. The dialogue is
- * meant for the audio/video phase (Kling), not for the static frame.
- */
-function buildPrompt(
-  omniPrompt: string,
-  references: SceneKeyframeReference[],
-  aspectRatio: string,
-  hint: string,
-): string {
-  // 1. Clear legend for character/location mapping
-  const refLegend = references
-    .map((r, i) => {
-      const n = i + 1;
-      const type = r.kind === 'character' ? 'Person' : 'Location';
-      return `Image ${n} is ${type} "@${r.label}": ${r.description || 'as seen in photo'}`;
-    })
-    .join('\n');
-
-  // 2. Simple replacement: use the name directly
-  let finalPrompt = stripNonVisualSections(omniPrompt);
-  references.forEach((r, i) => {
-    const n = i + 1;
-    const marker = `Image ${n} (@${r.label})`;
-    finalPrompt = finalPrompt.split(`<<<element_${n}>>>`).join(marker);
-    finalPrompt = finalPrompt.split(`<<<image_${n}>>>`).join(marker);
-  });
-
-  return [
-    '### SYSTEM INSTRUCTION',
-    'Generate a high-fidelity cinematic photograph. No text, no speech bubbles, no watermark.',
-    'STRICT FIDELITY: Use the attached reference images to exactly match character faces, outfits, and location details.',
-    `Format: ${aspectRatio} portrait orientation.`,
-    '',
-    '### REFERENCE LEGEND',
-    refLegend,
-    '',
-    '### SCENE DESCRIPTION',
-    finalPrompt,
-    '',
-    hint ? `### USER HINTS (HIGHEST PRIORITY)\n${hint}` : '',
-    '',
-    '### STYLE GUIDE',
-    'Hyper-realistic cinematic movie still, high resolution, professional lighting, 8k, photorealistic.',
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
-/**
- * Drop the sections of the Omni prompt that aren't visual (## Dialogue and
- * ## References). The keyframe model should never see quoted speech — that's
- * what triggers comic-bubble rendering. The reference legend is already
- * expressed via image inputs + the bespoke refLegend above.
- */
-function stripNonVisualSections(prompt: string): string {
-  const lines = prompt.split('\n');
-  const out: string[] = [];
-  let skipping = false;
-  for (const line of lines) {
-    if (/^##\s+(Dialogue|References)\b/i.test(line)) {
-      skipping = true;
-      continue;
-    }
-    if (/^##\s+/.test(line)) {
-      skipping = false;
-    }
-    if (!skipping) out.push(line);
-  }
-  return out.join('\n').trim();
-}
 
 async function toInlineData(
   imageUrl: string,

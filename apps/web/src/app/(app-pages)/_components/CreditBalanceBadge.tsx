@@ -3,9 +3,17 @@
 /**
  * Always-visible credit balance chip.
  *
- * Shows the current balance + a click-through to the transactions page.
- * Polls every 30s — light enough on the wire (one balance row), enough
- * to feel live as Inngest workers commit/refund holds.
+ * Polling cadence:
+ *   - 5s when the tab is focused — gateway debits land via the LiteLLM
+ *     webhook within ~1s of the LLM call, so 5s feels "live" without
+ *     hammering Supabase.
+ *   - 60s when the tab is blurred — saves bandwidth on background tabs.
+ *   - Immediate refetch on `visibilitychange` / `focus` so coming back
+ *     to the tab shows the up-to-date balance without waiting for the
+ *     next tick.
+ *   - Immediate refetch on a `looko:credits-changed` window event —
+ *     any client component that just triggered a debit can dispatch
+ *     this to force a refresh without waiting for the poll.
  */
 
 import { Coins } from 'lucide-react';
@@ -19,7 +27,15 @@ type Balance = {
   pending_holds: number;
 };
 
-const POLL_MS = 30_000;
+const POLL_MS_FOCUSED = 5_000;
+const POLL_MS_BLURRED = 60_000;
+
+/** Dispatch from anywhere on the client to nudge the badge to refetch. */
+export function notifyCreditsChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('looko:credits-changed'));
+  }
+}
 
 export function CreditBalanceBadge({
   initialBalance,
@@ -31,6 +47,7 @@ export function CreditBalanceBadge({
 
   useEffect(() => {
     let cancelled = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
 
     async function fetchBalance() {
       try {
@@ -46,11 +63,34 @@ export function CreditBalanceBadge({
       }
     }
 
+    function scheduleNext() {
+      if (interval) clearInterval(interval);
+      const ms = document.visibilityState === 'visible'
+        ? POLL_MS_FOCUSED
+        : POLL_MS_BLURRED;
+      interval = setInterval(fetchBalance, ms);
+    }
+
+    function onVisibilityChange() {
+      if (document.visibilityState === 'visible') {
+        fetchBalance();
+      }
+      scheduleNext();
+    }
+
     fetchBalance();
-    const interval = setInterval(fetchBalance, POLL_MS);
+    scheduleNext();
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', fetchBalance);
+    window.addEventListener('looko:credits-changed', fetchBalance);
+
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', fetchBalance);
+      window.removeEventListener('looko:credits-changed', fetchBalance);
     };
   }, []);
 

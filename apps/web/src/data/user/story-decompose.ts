@@ -1,15 +1,20 @@
 'use server';
 
 import { authActionClient } from '@/lib/safe-action';
-import { GoogleGenAI, Type } from '@google/genai';
+import {
+  generateJsonForUser,
+  geminiSchemaToJsonSchema,
+} from '@/lib/credits/gateway-text';
 import { z } from 'zod';
 
 /**
  * Server-side story → scenes decomposer.
  *
- * Uses Gemini in JSON mode with a strict responseSchema so the client can
- * trust the shape. Keeps the same model family and conventions as the
- * existing script / shot generators for coherence.
+ * Goes through the LiteLLM gateway so each call debits the user's
+ * credits via the webhook → `credit_transactions` ledger. The Gemini
+ * `responseSchema` is reused verbatim and converted on the fly to a
+ * JSON Schema (`geminiSchemaToJsonSchema`) — we keep one source of truth
+ * for the shape.
  */
 
 const MODEL = 'gemini-2.5-flash';
@@ -67,16 +72,7 @@ const extendInputSchema = z.object({
 
 export const decomposeStoryAction = authActionClient
   .schema(inputSchema)
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error(
-        'GEMINI_API_KEY manquant dans .env.local — impossible de décomposer.',
-      );
-    }
-
-    const ai = new GoogleGenAI({ apiKey });
-
+  .action(async ({ parsedInput, ctx }) => {
     const systemInstruction = buildSystemInstruction(
       parsedInput.targetSceneCount,
       parsedInput.generateDialogues,
@@ -88,7 +84,7 @@ export const decomposeStoryAction = authActionClient
       parsedInput.story,
     ].join('\n');
 
-    return runDecomposition(ai, systemInstruction, userMessage);
+    return runDecomposition(ctx.userId, systemInstruction, userMessage, 'decompose_story');
   });
 
 // ---------------------------------------------------------------------------
@@ -97,15 +93,7 @@ export const decomposeStoryAction = authActionClient
 
 export const extendStoryAction = authActionClient
   .schema(extendInputSchema)
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error(
-        'GEMINI_API_KEY manquant dans .env.local — impossible de continuer.',
-      );
-    }
-    const ai = new GoogleGenAI({ apiKey });
-
+  .action(async ({ parsedInput, ctx }) => {
     const systemInstruction = buildExtendSystemInstruction(
       parsedInput,
       parsedInput.generateDialogues,
@@ -117,7 +105,7 @@ export const extendStoryAction = authActionClient
       parsedInput.continuation,
     ].join('\n');
 
-    return runDecomposition(ai, systemInstruction, userMessage);
+    return runDecomposition(ctx.userId, systemInstruction, userMessage, 'extend_story');
   });
 
 // ---------------------------------------------------------------------------
@@ -126,15 +114,11 @@ export const extendStoryAction = authActionClient
 
 export const refineSceneAction = authActionClient
   .schema(refineSceneSchema)
-  .action(async ({ parsedInput }) => {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY manquant.');
-
+  .action(async ({ parsedInput, ctx }) => {
     if (parsedInput.sceneIndex >= parsedInput.scenes.length) {
       throw new Error('sceneIndex hors-bornes.');
     }
 
-    const ai = new GoogleGenAI({ apiKey });
     const systemInstruction = buildRefineSceneInstruction(
       parsedInput.scenes,
       parsedInput.sceneIndex,
@@ -157,24 +141,27 @@ export const refineSceneAction = authActionClient
       .join('\n');
 
     try {
-      const response = await ai.models.generateContent({
-        model: MODEL,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        config: {
+      const parsed = await generateJsonForUser<RawScene>({
+        userId: ctx.userId,
+        feature: 'refine_scene',
+        request: {
+          model: MODEL,
           systemInstruction,
+          userMessage,
           temperature: 0.4,
-          responseMimeType: 'application/json',
-          responseSchema: SINGLE_SCENE_SCHEMA,
+          jsonSchema: {
+            name: 'SceneDraft',
+            schema: geminiSchemaToJsonSchema(SINGLE_SCENE_SCHEMA),
+          },
         },
       });
-      const text = response.text;
-      if (!text) throw new Error('Réponse vide du modèle.');
-      const parsed = JSON.parse(text) as RawScene;
       return {
         title: parsed.title,
         action: parsed.action,
         dialogue: parsed.dialogue ?? '',
-        script: parsed.script ?? `${parsed.action}${parsed.dialogue ? `\n\n${parsed.dialogue}` : ''}`,
+        script:
+          parsed.script ??
+          `${parsed.action}${parsed.dialogue ? `\n\n${parsed.dialogue}` : ''}`,
         characterNames: parsed.characterNames ?? [],
         locationNames: parsed.locationNames ?? [],
         openingBeatSeconds: clampBeatLLM(parsed.openingBeatSeconds),
@@ -191,33 +178,32 @@ export const refineSceneAction = authActionClient
 // ---------------------------------------------------------------------------
 
 async function runDecomposition(
-  ai: GoogleGenAI,
+  userId: string,
   systemInstruction: string,
   userMessage: string,
+  feature: string,
 ) {
   try {
-    const response = await ai.models.generateContent({
-      model: MODEL,
-      contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-      config: {
+    const parsed = await generateJsonForUser<RawDecomposition>({
+      userId,
+      feature,
+      request: {
+        model: MODEL,
         systemInstruction,
+        userMessage,
         temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseSchema: DECOMPOSITION_SCHEMA,
+        jsonSchema: {
+          name: 'StoryDecomposition',
+          schema: geminiSchemaToJsonSchema(DECOMPOSITION_SCHEMA),
+        },
       },
     });
-
-    const text = response.text;
-    if (!text) throw new Error('Réponse vide du modèle.');
-    const parsed = JSON.parse(text) as RawDecomposition;
 
     return {
       scenes: (parsed.scenes ?? []).map((s) => ({
         ...s,
         openingBeatSeconds: clampBeatLLM(s.openingBeatSeconds),
-        closingBeatSeconds: clampBeatLLM(
-          s.closingBeatSeconds ?? 0.5,
-        ),
+        closingBeatSeconds: clampBeatLLM(s.closingBeatSeconds ?? 0.5),
       })),
       suggestedCharacters: parsed.characters ?? [],
       suggestedLocations: parsed.locations ?? [],
@@ -229,61 +215,45 @@ async function runDecomposition(
 }
 
 const DECOMPOSITION_SCHEMA = {
-  type: Type.OBJECT,
+  type: 'OBJECT',
   properties: {
     scenes: {
-      type: Type.ARRAY,
+      type: 'ARRAY',
       items: {
-        type: Type.OBJECT,
+        type: 'OBJECT',
         properties: {
-          title: { type: Type.STRING },
-          /** Always produced. Visual block — what the camera sees. */
-          action: { type: Type.STRING },
-          /**
-           * Filled in auto-mode (generateDialogues=true). Empty string when
-           * the user is in expert mode and will write the lines themselves.
-           */
-          dialogue: { type: Type.STRING },
-          /** Legacy combined blob (action + dialogue) for backward compat. */
-          script: { type: Type.STRING },
-          characterNames: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          locationNames: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          openingBeatSeconds: { type: Type.NUMBER },
-          closingBeatSeconds: { type: Type.NUMBER },
+          title: { type: 'STRING' },
+          action: { type: 'STRING' },
+          dialogue: { type: 'STRING' },
+          script: { type: 'STRING' },
+          characterNames: { type: 'ARRAY', items: { type: 'STRING' } },
+          locationNames: { type: 'ARRAY', items: { type: 'STRING' } },
+          openingBeatSeconds: { type: 'NUMBER' },
+          closingBeatSeconds: { type: 'NUMBER' },
         },
-        required: ['title', 'action', 'dialogue', 'script', 'characterNames', 'locationNames', 'openingBeatSeconds', 'closingBeatSeconds'],
       },
     },
     characters: {
-      type: Type.ARRAY,
+      type: 'ARRAY',
       items: {
-        type: Type.OBJECT,
+        type: 'OBJECT',
         properties: {
-          name: { type: Type.STRING },
-          description: { type: Type.STRING },
+          name: { type: 'STRING' },
+          description: { type: 'STRING' },
         },
-        required: ['name', 'description'],
       },
     },
     locations: {
-      type: Type.ARRAY,
+      type: 'ARRAY',
       items: {
-        type: Type.OBJECT,
+        type: 'OBJECT',
         properties: {
-          name: { type: Type.STRING },
-          description: { type: Type.STRING },
+          name: { type: 'STRING' },
+          description: { type: 'STRING' },
         },
-        required: ['name', 'description'],
       },
     },
   },
-  required: ['scenes', 'characters', 'locations'],
 } as const;
 
 interface RawScene {
@@ -310,27 +280,17 @@ interface RawDecomposition {
 }
 
 const SINGLE_SCENE_SCHEMA = {
-  type: Type.OBJECT,
+  type: 'OBJECT',
   properties: {
-    title: { type: Type.STRING },
-    action: { type: Type.STRING },
-    dialogue: { type: Type.STRING },
-    script: { type: Type.STRING },
-    characterNames: { type: Type.ARRAY, items: { type: Type.STRING } },
-    locationNames: { type: Type.ARRAY, items: { type: Type.STRING } },
-    openingBeatSeconds: { type: Type.NUMBER },
-    closingBeatSeconds: { type: Type.NUMBER },
+    title: { type: 'STRING' },
+    action: { type: 'STRING' },
+    dialogue: { type: 'STRING' },
+    script: { type: 'STRING' },
+    characterNames: { type: 'ARRAY', items: { type: 'STRING' } },
+    locationNames: { type: 'ARRAY', items: { type: 'STRING' } },
+    openingBeatSeconds: { type: 'NUMBER' },
+    closingBeatSeconds: { type: 'NUMBER' },
   },
-  required: [
-    'title',
-    'action',
-    'dialogue',
-    'script',
-    'characterNames',
-    'locationNames',
-    'openingBeatSeconds',
-    'closingBeatSeconds',
-  ],
 } as const;
 
 function buildRefineSceneInstruction(

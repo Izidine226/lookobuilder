@@ -8,8 +8,10 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type KeyboardEvent,
   type TextareaHTMLAttributes,
 } from 'react';
@@ -50,10 +52,24 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
     const [mentionQuery, setMentionQuery] = useState('');
     const [activeIdx, setActiveIdx] = useState(0);
 
+    // Accent-insensitive lookup: maps a normalized form ("chloe") to the
+    // canonical catalog name ("Chloé"). Used both by the popover filter and
+    // by the paste-normalizer so "@Chloe" pasted from somewhere else gets
+    // rewritten to "@Chloé" — otherwise the downstream compiler treats it
+    // as an unknown mention and the model hallucinates the character.
+    const canonicalByNormalized = useMemo(() => {
+      const m = new Map<string, string>();
+      for (const o of options) {
+        const key = normalizeForMatch(o.name);
+        if (key) m.set(key, o.name);
+      }
+      return m;
+    }, [options]);
+
     const filtered =
       mentionStart !== null
         ? options.filter((o) =>
-            o.name.toLowerCase().includes(mentionQuery.toLowerCase()),
+            normalizeForMatch(o.name).includes(normalizeForMatch(mentionQuery)),
           )
         : [];
 
@@ -89,6 +105,47 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
     const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       onChange(e.target.value);
       detectMention(e.target.value, e.target.selectionStart ?? 0);
+    };
+
+    /**
+     * Rewrite every `@Word` in `text` whose accent-stripped, lowercased form
+     * matches a catalog entry to its canonical name. Used by the paste
+     * handler so a stripped-accents paste ("@Chloe", "@Idris") snaps back to
+     * the canonical "@Chloé", "@Idriss" expected by the downstream compiler.
+     *
+     * Greedy on the first run only — we don't attempt multi-word names with
+     * spaces here because the popover doesn't insert those either.
+     */
+    const canonicalizeMentions = (text: string): string => {
+      if (canonicalByNormalized.size === 0) return text;
+      return text.replace(
+        /@([\p{L}\p{N}_'\-]+)/giu,
+        (full, raw: string) => {
+          const canon = canonicalByNormalized.get(normalizeForMatch(raw));
+          return canon ? `@${canon}` : full;
+        },
+      );
+    };
+
+    const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      const pasted = e.clipboardData.getData('text');
+      if (!pasted || !pasted.includes('@')) return; // nothing to rewrite
+      const canonicalized = canonicalizeMentions(pasted);
+      if (canonicalized === pasted) return; // no change → let the default paste happen
+      e.preventDefault();
+      const el = innerRef.current;
+      const start = el?.selectionStart ?? value.length;
+      const end = el?.selectionEnd ?? start;
+      const next = value.slice(0, start) + canonicalized + value.slice(end);
+      onChange(next);
+      const caret = start + canonicalized.length;
+      requestAnimationFrame(() => {
+        const node = innerRef.current;
+        if (node) {
+          node.focus();
+          node.setSelectionRange(caret, caret);
+        }
+      });
     };
 
     const insertMention = (option: MentionOption) => {
@@ -143,6 +200,7 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
           value={value}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           {...rest}
         />
         {mentionStart !== null && filtered.length > 0 && (
@@ -215,3 +273,14 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
 );
 
 MentionTextarea.displayName = 'MentionTextarea';
+
+/**
+ * Strip diacritics and lowercase — same key on both sides of the lookup
+ * makes "Chloe" / "chloé" / "CHLOÉ" all match the catalog entry "Chloé".
+ */
+function normalizeForMatch(s: string): string {
+  // NFD splits "é" into "e" + combining grave; the range ̀-ͯ
+  // covers all combining diacritical marks. After the strip, "Chloé",
+  // "Chloe", "CHLOÉ" all collapse to "chloe".
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+}

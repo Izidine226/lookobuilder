@@ -19,6 +19,7 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { geminiStoryDecomposer } from '../_domain/gemini-story-decomposer';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import type { SceneDraft, StoryDecomposition } from '../_domain/story-decomposer';
 import { DialogueModeToggle } from './DialogueModeToggle';
 
@@ -165,6 +166,7 @@ export function NewProjectForm() {
                   {decomposition ? 'Re-décomposer' : 'Décomposer avec l\'IA'}
                 </>
               )}
+              <ActionCostHint feature="decompose_story" />
             </Button>
           </div>
         </CardContent>
@@ -422,6 +424,7 @@ function SceneEditor({
                     <Sparkles className="mr-1 size-3" /> Réécrire la scène
                   </>
                 )}
+                <ActionCostHint feature="refine_scene" />
               </Button>
             </div>
           </TabsContent>

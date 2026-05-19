@@ -15,6 +15,7 @@ import {
 import { EpisodeImageGalleryDialog } from './EpisodeImageGalleryDialog';
 import { extractLastFrameAsDataUrl } from './lib/extract-last-frame';
 import { FramePickerDialog } from './FramePickerDialog';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import { SceneImageEditDialog } from './SceneImageEditDialog';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { resizeImageToDataUrl } from './lib/resize-image';
@@ -58,6 +59,13 @@ interface SceneImagePanelProps {
   /** Project catalog (characters + locations) for @-mention autocomplete
    *  in the IA hint textarea. */
   mentionOptions?: MentionOption[];
+  /**
+   * Called before every generation. Parent uses this to flush pending text
+   * edits to the DB — the server-side generator reads action/dialogue/plan
+   * from the scene row, not from React state. If this throws, generation
+   * is aborted.
+   */
+  onBeforeGenerate?: () => Promise<void>;
 }
 
 const FRAME_LABEL: Record<SceneFrame, { title: string; emptyHint: string }> = {
@@ -90,6 +98,7 @@ export function SceneImagePanel({
   previousVideoUrl = null,
   previousVideoTrimEnd = null,
   mentionOptions = [],
+  onBeforeGenerate,
 }: SceneImagePanelProps) {
   const label = FRAME_LABEL[frame];
   const [isImportingPrev, setIsImportingPrev] = useState(false);
@@ -116,6 +125,17 @@ export function SceneImagePanel({
     setIsGenerating(true);
     setImage((prev) => ({ ...prev, status: 'generating', error: null }));
     try {
+      // Flush any unsaved text edits first — the server reads from the DB.
+      if (onBeforeGenerate) {
+        try {
+          await onBeforeGenerate();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Sauvegarde impossible';
+          setImage((prev) => ({ ...prev, status: 'error', error: msg }));
+          toast.error(msg);
+          return;
+        }
+      }
       const res = await generateSceneImagesAction({
         sceneId,
         frame,
@@ -524,6 +544,7 @@ export function SceneImagePanel({
                 <Wand2 className="mr-1 size-3" />
               )}
               Améliorer
+              <ActionCostHint feature="enhance_prompt" />
             </Button>
           </div>
           <MentionTextarea

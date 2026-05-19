@@ -7,17 +7,17 @@
  * actionPlan strings that drive the actual motion get translated on the
  * fly before each animate call.
  *
- * SOLID:
- *   - Single Responsibility: pure translator, no Kling concerns leak in.
- *   - Dependency Inversion: caller passes a `GoogleGenAI` instance so the
- *     same client can be reused / swapped / mocked in tests.
+ * Routing: goes through the LiteLLM gateway with the caller's user id so
+ * the call is metered against their credit ledger (one debit per
+ * translate). Inngest workers must pass `userId` explicitly — the
+ * pipeline can't infer it from the scene row alone.
  *
  * Critical constraint: Omni element / image / shot tags MUST survive the
  * round-trip untouched. The system prompt is explicit about this and the
  * temperature is pinned low to discourage paraphrasing.
  */
 
-import { GoogleGenAI } from '@google/genai';
+import { callGatewayChatForUser } from '@/lib/credits/gateway-text';
 
 const TRANSLATE_MODEL = 'gemini-2.5-flash';
 
@@ -27,7 +27,7 @@ const TRANSLATE_MODEL = 'gemini-2.5-flash';
  * and shot codes ([GP], [PR], [OTS], …) verbatim.
  */
 export async function translateToEnglish(
-  ai: GoogleGenAI,
+  userId: string,
   text: string,
 ): Promise<string> {
   const trimmed = text.trim();
@@ -39,6 +39,7 @@ export async function translateToEnglish(
     'STRICT RULES (in priority order):',
     '  1. Preserve every tag verbatim — never translate, paraphrase, or reformat them:',
     '      <<<element_N>>>, <<<image_N>>>, <<<voice_N>>> (Omni slots)',
+    '      {{ref:UUID}} (scene-compiler reference tokens — keep braces, "ref:" prefix and id intact)',
     '      [GP], [PR], [PM], [OTS], [POV], [TGP], [TPL], [INC], [INS], [AER], [TRV] etc. (shot codes in square brackets)',
     '  2. Repeat character names verbatim every single time — NEVER use pronouns ("he", "she", "they", "him", "her") or synonyms ("the man", "the doctor"). If the input says "Marie", every reference to Marie in the output is still "Marie".',
     '  3. Use BASIC vocabulary only. Choose the simplest, most concrete word. Avoid literary synonyms. Examples:',
@@ -54,15 +55,19 @@ export async function translateToEnglish(
     'Why these rules: the downstream model loses identity when names are replaced by pronouns and gets confused by ornate vocabulary. Plain repeated names + simple words = consistent characters across the whole episode.',
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: TRANSLATE_MODEL,
-    contents: [{ role: 'user', parts: [{ text: trimmed }] }],
-    config: {
-      systemInstruction,
+  const response = await callGatewayChatForUser({
+    userId,
+    feature: 'translate_to_english',
+    request: {
+      model: TRANSLATE_MODEL,
       temperature: 0.1,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: trimmed },
+      ],
     },
   });
 
-  const translated = response.text?.trim();
+  const translated = response.choices[0]?.message?.content?.trim();
   return translated && translated.length > 0 ? translated : text;
 }

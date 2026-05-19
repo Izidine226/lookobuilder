@@ -28,6 +28,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import { EpisodeImageGalleryDialog } from './EpisodeImageGalleryDialog';
 import Image from 'next/image';
 import { useEffect, useMemo, useState } from 'react';
@@ -979,6 +980,7 @@ function FreeEditForm(p: FreeEditFormProps) {
                   <Wand2 className="mr-1 size-3" />
                 )}
                 Reformuler
+                <ActionCostHint feature="enhance_prompt" />
               </Button>
             )}
           </div>

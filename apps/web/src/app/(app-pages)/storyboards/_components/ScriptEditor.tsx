@@ -12,6 +12,7 @@ import {
   type ScriptGenerator,
 } from '../_domain/script-generator';
 import type { Character, Location, Prop } from '../_domain/types';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 
 interface ScriptEditorProps {
   value: string;
@@ -117,6 +118,7 @@ export function ScriptEditor({
               <Sparkles className="mr-1.5 size-3.5" /> Générer avec l&apos;IA
             </>
           )}
+          <ActionCostHint feature="generate_script" />
         </Button>
       </div>
 

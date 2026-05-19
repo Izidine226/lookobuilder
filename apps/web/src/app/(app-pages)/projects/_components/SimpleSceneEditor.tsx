@@ -36,6 +36,7 @@ import {
   stylePresetById,
   type StylePreset,
 } from '../_domain/style-presets';
+import { ActionCostHint } from '../../_components/ActionCostHint';
 import { LibraryPanel } from './LibraryPanel';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { OmniPromptPanel } from './OmniPromptPanel';
@@ -166,29 +167,53 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const dirty =
     title !== view.scene.title ||
     action !== view.scene.action ||
-    dialogue !== view.scene.dialogue;
+    dialogue !== view.scene.dialogue ||
+    actionPlan !== view.scene.actionPlan;
 
   // Auto-clear beats if the user edits action/dialogue post-sequence.
   useEffect(() => {
     setBeats(null);
   }, [action, dialogue]);
 
+  /**
+   * Persist the editor's local state to the DB. Awaitable so callers can
+   * chain it (e.g. flush pending edits before image generation — the
+   * server-side generator reads from the DB, not from React state).
+   */
+  const persist = async (): Promise<boolean> => {
+    const res = await updateSceneAction({
+      id: view.scene.id,
+      projectId: view.projectId,
+      title,
+      action,
+      dialogue,
+      actionPlan,
+    });
+    if (res?.serverError) {
+      toast.error(res.serverError);
+      return false;
+    }
+    return true;
+  };
+
   const save = () => {
     if (!dirty) return;
     startSaving(async () => {
-      const res = await updateSceneAction({
-        id: view.scene.id,
-        projectId: view.projectId,
-        title,
-        action,
-        dialogue,
-      });
-      if (res?.serverError) {
-        toast.error(res.serverError);
-        return;
-      }
-      toast.success('Scène enregistrée');
+      const ok = await persist();
+      if (ok) toast.success('Scène enregistrée');
     });
+  };
+
+  /**
+   * Flush any pending text edits before a server action that reads the
+   * scene from the DB (e.g. image generation). No-op if the scene is clean.
+   */
+  const flushBeforeGenerate = async (): Promise<void> => {
+    if (!dirty) return;
+    const ok = await persist();
+    if (!ok) {
+      throw new Error('Impossible de sauvegarder la scène avant la génération.');
+    }
   };
 
   const generateDialogue = async () => {
@@ -707,6 +732,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                 <Wand2 className="mr-1 size-3.5" />
               )}
               {adaptProposal ? 'Régénérer' : 'Adapter'}
+              <ActionCostHint feature="adapt_scene" />
             </Button>
           </div>
 
@@ -935,6 +961,7 @@ Paul lève les yeux de son livre."
                   <MessageCircle className="mr-1 size-3.5" />
                 )}
                 Générer
+                <ActionCostHint feature="generate_dialogue" />
               </Button>
             </div>
           </CardHeader>
@@ -981,6 +1008,7 @@ Paul lève les yeux de son livre."
             <Sparkles className="mr-1 size-4" />
           )}
           Enrichir au style « {style.label} »
+          <ActionCostHint feature="enrich_scene" />
         </Button>
         <Button
           type="button"
@@ -994,6 +1022,7 @@ Paul lève les yeux de son livre."
             <ListOrdered className="mr-1 size-4" />
           )}
           Mode réalisateur (découper en plans)
+          <ActionCostHint feature="sequence_scene" />
         </Button>
         {style.tagline && !adaptOpen && (
           <span className="ml-auto text-[11px] text-muted-foreground">
@@ -1019,6 +1048,7 @@ Paul lève les yeux de son livre."
           previousVideoUrl={prevScene?.videoUrl ?? null}
           previousVideoTrimEnd={prevScene?.videoTrimEnd ?? null}
           mentionOptions={mentionOptions}
+          onBeforeGenerate={flushBeforeGenerate}
         />
         <SceneImagePanel
           sceneId={view.scene.id}
@@ -1032,6 +1062,7 @@ Paul lève les yeux de son livre."
             view.locations,
           )}
           mentionOptions={mentionOptions}
+          onBeforeGenerate={flushBeforeGenerate}
         />
       </div>
 

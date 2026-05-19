@@ -9,6 +9,7 @@ import "server-only";
 
 // Side-effect imports — each adapter calls registerAdapter() at load.
 import "./adapters/scene-animate-kling";
+import "./adapters/scene-animate-grok";
 
 export * from "./types";
 export * from "./registry";
