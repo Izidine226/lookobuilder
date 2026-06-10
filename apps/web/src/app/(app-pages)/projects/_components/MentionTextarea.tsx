@@ -2,7 +2,7 @@
 
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
-import { MapPin, User } from 'lucide-react';
+import { ImageIcon, MapPin, User } from 'lucide-react';
 import Image from 'next/image';
 import {
   forwardRef,
@@ -20,7 +20,7 @@ export interface MentionOption {
   id: string;
   name: string;
   imageUrl?: string | null;
-  kind: 'character' | 'location';
+  kind: 'character' | 'location' | 'gallery';
 }
 
 interface MentionTextareaProps
@@ -247,8 +247,10 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
                       <div className="flex size-7 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
                         {o.kind === 'character' ? (
                           <User className="size-3.5" />
-                        ) : (
+                        ) : o.kind === 'location' ? (
                           <MapPin className="size-3.5" />
+                        ) : (
+                          <ImageIcon className="size-3.5" />
                         )}
                       </div>
                     )}
@@ -256,7 +258,11 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
                       <p className="truncate text-sm">{o.name}</p>
                     </div>
                     <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[9px] uppercase text-muted-foreground">
-                      {o.kind === 'character' ? 'perso' : 'lieu'}
+                      {o.kind === 'character'
+                        ? 'perso'
+                        : o.kind === 'location'
+                          ? 'lieu'
+                          : 'galerie'}
                     </span>
                   </button>
                 </li>

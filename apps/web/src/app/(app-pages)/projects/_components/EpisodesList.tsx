@@ -11,14 +11,19 @@ import {
 } from '@/data/user/projects';
 import {
   animateEpisodeAction,
+<<<<<<< HEAD
   appendSceneToEpisodeAction,
   deleteSceneAction,
+=======
+  exportEpisodeGrokPromptsAction,
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
   generateEpisodeImagesAction,
 } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
 import {
   ChevronDown,
   ChevronRight,
+  Download,
   FilmIcon,
   Image as ImageIcon,
   Pencil,
@@ -203,6 +208,7 @@ function EpisodeCard({
 
   const [isBulkGenerating, setIsBulkGenerating] = useState(false);
   const [isBulkAnimating, setIsBulkAnimating] = useState(false);
+  const [isExportingPrompts, setIsExportingPrompts] = useState(false);
 
   const generateAllImages = async () => {
     if (
@@ -290,6 +296,7 @@ function EpisodeCard({
     }
   };
 
+<<<<<<< HEAD
   const [isAddingScene, setIsAddingScene] = useState(false);
   const addScene = () => {
     if (isAddingScene) return;
@@ -315,6 +322,52 @@ function EpisodeCard({
   };
 
   const bulkBusy = isBulkGenerating || isBulkAnimating;
+=======
+  const exportGrokPrompts = async () => {
+    if (isExportingPrompts) return;
+    setIsExportingPrompts(true);
+    const loading = toast.loading('Export Grok en cours…');
+    try {
+      const res = await exportEpisodeGrokPromptsAction({
+        episodeId: episode.id,
+        projectId,
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError, { id: loading });
+        return;
+      }
+      const data = res?.data;
+      if (!data) {
+        toast.error('Réponse vide pendant export Grok.', { id: loading });
+        return;
+      }
+      const blob = new Blob([data.content], {
+        type: 'text/markdown;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(
+        `${data.exportedCount} prompt(s) exporté(s)` +
+          (data.skippedCount ? ` · ${data.skippedCount} scène(s) sans log` : ''),
+        { id: loading },
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec export Grok', {
+        id: loading,
+      });
+    } finally {
+      setIsExportingPrompts(false);
+    }
+  };
+
+  const bulkBusy = isBulkGenerating || isBulkAnimating || isExportingPrompts;
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 
   return (
     <Card>
@@ -400,6 +453,22 @@ function EpisodeCard({
                 <Play className="mr-1 size-3.5" />
               )}
               Tout animer
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={exportGrokPrompts}
+              disabled={bulkBusy}
+              title="Exporter les prompts réellement envoyés à Grok pour cet épisode"
+              className="h-8"
+            >
+              {isExportingPrompts ? (
+                <Spinner className="mr-1 size-3.5" />
+              ) : (
+                <Download className="mr-1 size-3.5" />
+              )}
+              Export Grok
             </Button>
           </>
         )}

@@ -63,6 +63,21 @@ interface SceneImageEditDialogProps {
 
 type Mode = 'reposition' | 'free';
 
+type GalleryRefRole = 'general' | 'pose' | 'identity' | 'lighting' | 'composition';
+
+type GalleryRef = { url: string; label: string; role: GalleryRefRole };
+
+function renumberGalleryRefs(refs: GalleryRef[]): GalleryRef[] {
+  return refs.map((r, i) => ({ ...r, label: `reference${i + 1}` }));
+}
+
+function appendMention(current: string, name: string): string {
+  const mention = `@${name}`;
+  if (current.includes(mention)) return current;
+  const sep = current.length === 0 || /\s$/.test(current) ? '' : ' ';
+  return `${current}${sep}${mention} `;
+}
+
 /**
  * Modal that lets the user re-render or augment a scene's keyframe via the
  * AI editor (Nano Banana Pro).
@@ -169,44 +184,54 @@ export function SceneImageEditDialog({
   // pose ref from leaking the original's clothing / props / other people
   // into the output. Defaults to 'general' for back-compat; the user picks
   // 'pose' for the most common case.
-  type GalleryRefRole = 'general' | 'pose' | 'identity' | 'lighting' | 'composition';
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [galleryPickIntent, setGalleryPickIntent] = useState<GalleryRefRole>(
     'general',
   );
-  const [galleryRefs, setGalleryRefs] = useState<
-    Array<{ url: string; label: string; role: GalleryRefRole }>
-  >([]);
+  const [galleryRefs, setGalleryRefs] = useState<GalleryRef[]>([]);
   const addGalleryRef = (url: string, role: GalleryRefRole = 'general') => {
     setGalleryRefs((prev) => {
       if (prev.some((r) => r.url === url)) return prev;
-      const labelByRole: Record<GalleryRefRole, string> = {
-        general: 'Galerie',
-        pose: 'Pose',
-        identity: 'Identité',
-        lighting: 'Lumière',
-        composition: 'Cadrage',
-      };
-      const sameRoleCount = prev.filter((r) => r.role === role).length + 1;
-      return [
-        ...prev,
-        { url, label: `${labelByRole[role]} ${sameRoleCount}`, role },
-      ];
+      return renumberGalleryRefs([...prev, { url, label: '', role }]);
     });
   };
   const removeGalleryRef = (url: string) =>
-    setGalleryRefs((prev) => prev.filter((r) => r.url !== url));
+    setGalleryRefs((prev) => renumberGalleryRefs(prev.filter((r) => r.url !== url)));
   const updateGalleryRefRole = (url: string, role: GalleryRefRole) =>
     setGalleryRefs((prev) =>
       prev.map((r) => (r.url === url ? { ...r, role } : r)),
     );
+
+  const galleryMentionOptions = useMemo<MentionOption[]>(
+    () =>
+      galleryRefs.map((g) => ({
+        id: `gallery-${g.url}`,
+        name: g.label,
+        imageUrl: g.url,
+        kind: 'gallery' as const,
+      })),
+    [galleryRefs],
+  );
+
+  const allMentionOptions = useMemo(
+    () => [...mentionOptions, ...galleryMentionOptions],
+    [mentionOptions, galleryMentionOptions],
+  );
+
+  const insertGalleryMention = (label: string) => {
+    if (mode === 'reposition') {
+      setRepoExtra((prev) => appendMention(prev, label));
+    } else {
+      setFreePrompt((prev) => appendMention(prev, label));
+    }
+  };
 
   // -- Compiled preview ----------------------------------------------------
   const compiledInstruction = useMemo(() => {
     // Gallery refs always belong to the legend the model sees, regardless
     // of which tab is active. We surface their labels in the instruction so
     // the model knows there are extra anchor images coming.
-    const galleryLabels = galleryRefs.map((g) => g.label);
+    const galleryLabels = galleryRefs.map((g) => `@${g.label}`);
     const hasPoseRef = galleryRefs.some((g) => g.role === 'pose');
     // SCRATCH MODE: ignoreSource=true OR no sourceUrl at all → we are NOT
     // editing an existing image, we are composing a new one from refs +
@@ -235,7 +260,7 @@ export function SceneImageEditDialog({
         hasPoseReference: hasPoseRef,
       });
       if (galleryLabels.length > 0) {
-        return `${base}\nVisual reference images from other scenes follow this prompt — use them as anchors for lighting, color and posing if relevant: ${galleryLabels.join(', ')}.`;
+        return `${base}\nVisual reference images from other scenes follow this prompt — cite them with their @ markers if relevant: ${galleryLabels.join(', ')}.`;
       }
       return base;
     }
@@ -515,18 +540,33 @@ export function SceneImageEditDialog({
                               className="object-cover"
                               unoptimized
                             />
+                            <span className="absolute bottom-0 left-0 right-0 bg-black/60 px-0.5 text-center font-mono text-[8px] text-white">
+                              @{poseRef.label}
+                            </span>
                           </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => removeGalleryRef(poseRef.url)}
-                            disabled={submitting}
-                            className="h-7 px-2 text-[11px]"
-                          >
-                            <X className="mr-1 size-3" />
-                            Retirer
-                          </Button>
+                          <div className="flex flex-col gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => insertGalleryMention(poseRef.label)}
+                              disabled={submitting}
+                              className="h-7 px-2 text-[11px]"
+                            >
+                              Insérer @{poseRef.label}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => removeGalleryRef(poseRef.url)}
+                              disabled={submitting}
+                              className="h-7 px-2 text-[11px]"
+                            >
+                              <X className="mr-1 size-3" />
+                              Retirer
+                            </Button>
+                          </div>
                         </div>
                       ) : (
                         <Button
@@ -603,7 +643,7 @@ export function SceneImageEditDialog({
                 onPreserveLightingChange={setPreserveLighting}
                 extra={repoExtra}
                 onExtraChange={setRepoExtra}
-                mentionOptions={mentionOptions}
+                mentionOptions={allMentionOptions}
                 disabled={submitting}
               />
             ) : (
@@ -637,7 +677,7 @@ export function SceneImageEditDialog({
                       setPrevFreePrompt(null);
                     }
                   }}
-                  mentionOptions={mentionOptions}
+                  mentionOptions={allMentionOptions}
                   pickedRefIds={pickedRefIds}
                   onTogglePickRef={togglePickRef}
                   disabled={submitting}
@@ -680,8 +720,9 @@ export function SceneImageEditDialog({
               </div>
               <p className="text-[10px] text-muted-foreground">
                 Pioche dans les images générées des autres scènes pour caler
-                le rendu (ambiance, posture, lieu) sans relancer une scène
-                entière.
+                le rendu (ambiance, posture, lieu). Mentionne chaque image
+                dans le prompt avec <code>@reference1</code>,{' '}
+                <code>@reference2</code>, etc.
               </p>
               {galleryRefs.length > 0 && (
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -701,11 +742,11 @@ export function SceneImageEditDialog({
                         />
                         <span
                           className={cn(
-                            'absolute left-1 top-1 rounded px-1 text-[9px] uppercase tracking-wide text-white',
+                            'absolute left-1 top-1 rounded px-1 text-[9px] font-mono tracking-wide text-white',
                             roleBadgeColor(g.role),
                           )}
                         >
-                          {roleLabelFr(g.role)}
+                          @{g.label}
                         </span>
                         <button
                           type="button"
@@ -731,6 +772,16 @@ export function SceneImageEditDialog({
                         <option value="lighting">Éclairage / ambiance</option>
                         <option value="composition">Cadrage / composition</option>
                       </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => insertGalleryMention(g.label)}
+                        disabled={submitting}
+                        className="h-6 w-full px-1 text-[10px]"
+                      >
+                        Insérer @{g.label}
+                      </Button>
                     </div>
                   ))}
                 </div>
@@ -887,7 +938,8 @@ function RepositionForm(p: RepositionFormProps) {
           className="text-xs"
         />
         <p className="text-[10px] text-muted-foreground">
-          Tape <code>@</code> pour mentionner un personnage / lieu du catalogue.
+          Tape <code>@</code> pour mentionner un personnage, un lieu ou une
+          référence galerie (<code>@reference1</code>…).
         </p>
       </div>
     </div>
@@ -1198,25 +1250,7 @@ function CheckRow({
   );
 }
 
-// Role helpers — keep label + color in one place so the badge UI stays in
-// sync with the dropdown options.
-function roleLabelFr(
-  role: 'general' | 'pose' | 'identity' | 'lighting' | 'composition',
-): string {
-  switch (role) {
-    case 'pose':
-      return 'Pose';
-    case 'identity':
-      return 'Identité';
-    case 'lighting':
-      return 'Lumière';
-    case 'composition':
-      return 'Cadrage';
-    case 'general':
-    default:
-      return 'Général';
-  }
-}
+// Role helpers — badge color stays in sync with the dropdown options.
 function roleBadgeColor(
   role: 'general' | 'pose' | 'identity' | 'lighting' | 'composition',
 ): string {

@@ -14,6 +14,7 @@
 
 import 'server-only';
 
+import { logImageGeneration } from '../image-generation-logger';
 import type {
   SceneImageGenerator,
   SceneKeyframeInput,
@@ -60,17 +61,88 @@ export class OpenAISceneImageGenerator implements SceneImageGenerator {
 
     if (!res.ok) {
       const body = await res.text();
-      throw new Error(`OpenAI DALL-E error (${res.status}): ${body.slice(0, 500)}`);
+      const errMsg = `OpenAI DALL-E error (${res.status}): ${body.slice(0, 500)}`;
+      await logImageGeneration({
+        auditContext: input.auditContext,
+        provider: this.id,
+        model: MODEL,
+        modelPrompt: prompt,
+        refs: input.references.map((r) => ({
+          label: r.label,
+          kind: r.kind,
+          imageUrl: r.imageUrl,
+          attached: false,
+        })),
+        refsRequested: input.references.length,
+        refsAttached: 0,
+        partsSummary: [
+          `text-only DALL-E (refs ${input.references.length} NOT sent — text-only API)`,
+        ],
+        aspectRatio: aspect,
+        openAIMeta: {
+          model: MODEL,
+          size,
+          endpoint: `${OPENAI_BASE_URL}/v1/images/generations`,
+        },
+        success: false,
+        error: errMsg,
+      });
+      throw new Error(errMsg);
     }
 
     const json = await res.json();
     const b64 = json.data?.[0]?.b64_json;
     if (!b64) {
+      await logImageGeneration({
+        auditContext: input.auditContext,
+        provider: this.id,
+        model: MODEL,
+        modelPrompt: prompt,
+        refs: input.references.map((r) => ({
+          label: r.label,
+          kind: r.kind,
+          imageUrl: r.imageUrl,
+          attached: false,
+        })),
+        refsRequested: input.references.length,
+        refsAttached: 0,
+        partsSummary: ['text-only DALL-E — no image refs attached'],
+        aspectRatio: aspect,
+        success: false,
+        error: "DALL-E n'a pas retourné d'image.",
+      });
       throw new Error("DALL-E n'a pas retourné d'image.");
     }
 
+    const dataUrl = `data:image/png;base64,${b64}`;
+    await logImageGeneration({
+      auditContext: input.auditContext,
+      provider: this.id,
+      model: MODEL,
+      modelPrompt: prompt,
+      refs: input.references.map((r) => ({
+        label: r.label,
+        kind: r.kind,
+        imageUrl: r.imageUrl,
+        attached: false,
+      })),
+      refsRequested: input.references.length,
+      refsAttached: 0,
+      partsSummary: [
+        `text-only DALL-E (refs ${input.references.length} listed in prompt legend only — NOT sent as images)`,
+      ],
+      aspectRatio: aspect,
+      openAIMeta: {
+        model: MODEL,
+        size,
+        endpoint: `${OPENAI_BASE_URL}/v1/images/generations`,
+      },
+      success: true,
+      outputImageUrl: dataUrl,
+    });
+
     return {
-      imageUrl: `data:image/png;base64,${b64}`,
+      imageUrl: dataUrl,
       provider: this.id,
       notes: `dall-e-3, size=${size}`,
     };

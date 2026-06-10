@@ -19,7 +19,7 @@ import { z } from 'zod';
 
 const MODEL = 'gemini-2.5-flash';
 
-const sceneCount = z.number().int().min(1).max(10).optional();
+const sceneCount = z.number().int().min(1).max(15).optional();
 
 const inputSchema = z.object({
   title: z.string().min(1),

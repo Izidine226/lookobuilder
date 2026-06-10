@@ -34,7 +34,7 @@ export interface RefineSceneInput {
 export interface DecomposeStoryInput {
   title: string;
   story: string;
-  /** Cible de nombre de scènes (1-10). Défaut côté serveur si absent. */
+  /** Cible de nombre de scènes (1-15). Défaut côté serveur si absent. */
   targetSceneCount?: number;
   /**
    * Auto-mode : l'IA génère aussi les dialogues. Expert-mode (false) :
@@ -57,7 +57,7 @@ export interface ExtendStoryInput {
   existingScenes: ExistingSceneContext[];
   existingCharacters: CatalogContext[];
   existingLocations: CatalogContext[];
-  /** Cible de nombre de NOUVELLES scènes à ajouter (1-10). */
+  /** Cible de nombre de NOUVELLES scènes à ajouter (1-15). */
   targetSceneCount?: number;
   /** ID du projet où injecter directement les nouvelles scènes en DB. */
   projectId?: string;

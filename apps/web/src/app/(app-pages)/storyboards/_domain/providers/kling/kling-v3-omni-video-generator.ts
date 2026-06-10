@@ -19,7 +19,6 @@
 
 import 'server-only';
 
-import { substituteVisualDescriptors } from '../../visual-descriptor-substitutor';
 import type {
   AnimateInput,
   AnimateResult,
@@ -145,7 +144,7 @@ export class KlingV3OmniVideoGenerator implements VideoGenerator {
     const body: Record<string, unknown> = {
       model_name: process.env.KLING_OMNI_MODEL ?? 'kling-v3-omni',
       mode,
-      prompt: substituteVisualDescriptors(promptForOmni, labelled.map(r => ({ name: r.label, visualDescriptor: r.visualDescriptor ?? null })), { keepName: true }),
+      prompt: promptForOmni,
       duration: String(input.durationSeconds ?? 5),
       aspect_ratio: input.aspectRatio ?? '9:16',
       sound: 'on',

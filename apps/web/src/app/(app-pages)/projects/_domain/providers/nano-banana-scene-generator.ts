@@ -15,7 +15,11 @@
 import 'server-only';
 
 import { GoogleGenAI } from '@google/genai';
+<<<<<<< HEAD
 import { logger } from '@/lib/logging/logger';
+=======
+import { logImageGeneration } from '../image-generation-logger';
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 import type {
   SceneImageGenerator,
   SceneKeyframeInput,
@@ -85,10 +89,44 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       | { inlineData: { mimeType: string; data: string } }
     > = [{ text: input.prompt }];
 
+    const refLogs: Array<{
+      label: string;
+      kind?: string;
+      imageUrl: string;
+      attached: boolean;
+      imageSlot?: number;
+    }> = [];
+    let refsAttached = 0;
+    let imageSlot = 1;
     for (const ref of input.references) {
       const inline = await toInlineData(ref.imageUrl);
-      if (inline) parts.push({ inlineData: inline });
+      const attached = Boolean(inline);
+      if (attached) {
+        parts.push({ inlineData: inline! });
+        refsAttached++;
+        refLogs.push({
+          label: ref.label,
+          kind: ref.kind,
+          imageUrl: ref.imageUrl,
+          attached: true,
+          imageSlot,
+        });
+        imageSlot++;
+      } else {
+        refLogs.push({
+          label: ref.label,
+          kind: ref.kind,
+          imageUrl: ref.imageUrl,
+          attached: false,
+        });
+      }
     }
+
+    const partsSummary = parts.map((p) =>
+      'text' in p
+        ? `text(${p.text.length} chars)`
+        : `image(${p.inlineData.mimeType})`,
+    );
 
     let response;
     try {
@@ -126,6 +164,7 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
         frame: this.options.frame ?? null,
         provider: this.id,
         model: MODEL,
+<<<<<<< HEAD
         input,
         error: {
           message: msg,
@@ -133,6 +172,31 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
           httpStatus: typeof status === 'number' ? status : null,
         },
         durationMs: Date.now() - startedAt,
+=======
+        message: msg,
+        status,
+        cause,
+        partsSummary,
+      });
+      await logImageGeneration({
+        auditContext: input.auditContext,
+        provider: this.id,
+        model: MODEL,
+        modelPrompt: userPrompt,
+        refs: refLogs.map((r) => ({
+          label: r.label,
+          kind: r.kind,
+          imageUrl: r.imageUrl,
+          attached: r.attached,
+          imageSlot: r.imageSlot,
+        })),
+        refsRequested: input.references.length,
+        refsAttached,
+        partsSummary,
+        aspectRatio: aspect,
+        success: false,
+        error: `${msg}${status ? ` [HTTP ${status}]` : ''}`,
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
       });
       throw new Error(
         `Nano Banana (${MODEL}) — ${msg}${cause ? ` [${typeof cause === 'string' ? cause : JSON.stringify(cause)}]` : ''}${status ? ` [HTTP ${status}]` : ''}`,
@@ -161,12 +225,38 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       if (inline?.data) {
         const mime: string = inline.mimeType ?? inline.mime_type ?? 'image/png';
         const dataUrl = `data:${mime};base64,${inline.data}`;
+<<<<<<< HEAD
         const output: SceneKeyframeOutput = {
+=======
+        const finishReason =
+          typeof candidate?.finishReason === 'string'
+            ? candidate.finishReason
+            : undefined;
+        await logImageGeneration({
+          auditContext: input.auditContext,
+          provider: this.id,
+          model: MODEL,
+          modelPrompt: userPrompt,
+          refs: refLogs.map((r) => ({
+            label: r.label,
+            kind: r.kind,
+            imageUrl: r.imageUrl,
+            attached: r.attached,
+            imageSlot: r.imageSlot,
+          })),
+          refsRequested: input.references.length,
+          refsAttached,
+          partsSummary,
+          aspectRatio: aspect,
+          success: true,
+          finishReason,
+          outputImageUrl: dataUrl,
+        });
+        return {
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
           imageUrl: dataUrl,
           provider: this.id,
-          notes: typeof candidate?.finishReason === 'string'
-            ? `finishReason=${candidate.finishReason}`
-            : undefined,
+          notes: finishReason ? `finishReason=${finishReason}` : undefined,
         };
         void logSceneImageGeneration({
           sceneId: this.options.sceneId ?? null,
@@ -186,6 +276,7 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
 
     // No image returned: surface what the model said for debugging.
     const text = response.text ?? '';
+<<<<<<< HEAD
     const noImageMsg = `Nano Banana n'a pas retourné d'image. ${text ? `Modèle : ${text.slice(0, 200)}` : ''}`;
     void logSceneImageGeneration({
       sceneId: this.options.sceneId ?? null,
@@ -200,6 +291,30 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
       durationMs: Date.now() - startedAt,
     });
     throw new Error(noImageMsg);
+=======
+    await logImageGeneration({
+      auditContext: input.auditContext,
+      provider: this.id,
+      model: MODEL,
+      modelPrompt: userPrompt,
+      refs: refLogs.map((r) => ({
+        label: r.label,
+        kind: r.kind,
+        imageUrl: r.imageUrl,
+        attached: r.attached,
+        imageSlot: r.imageSlot,
+      })),
+      refsRequested: input.references.length,
+      refsAttached,
+      partsSummary,
+      aspectRatio: aspect,
+      success: false,
+      error: `Pas d'image retournée. ${text.slice(0, 200)}`,
+    });
+    throw new Error(
+      `Nano Banana n'a pas retourné d'image. ${text ? `Modèle : ${text.slice(0, 200)}` : ''}`,
+    );
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
   }
 }
 
@@ -207,6 +322,165 @@ export class NanoBananaSceneImageGenerator implements SceneImageGenerator {
 // helpers
 // ---------------------------------------------------------------------------
 
+<<<<<<< HEAD
+=======
+/**
+ * Wrap the Omni-compiled prompt with explicit framing rules and a per-reference
+ * legend. The order of the legend MUST match the order images are pushed into
+ * the parts array — Gemini correlates by sequence.
+ *
+ * Critical: the keyframe is a SILENT still. Dialogue lines from the Omni
+ * prompt are stripped before submission; otherwise Nano Banana renders them
+ * as comic-style speech bubbles burned into the image. The dialogue is
+ * meant for the audio/video phase (Kling), not for the static frame.
+ */
+function buildPrompt(
+  omniPrompt: string,
+  references: SceneKeyframeReference[],
+  aspectRatio: string,
+  hint: string,
+): string {
+  const refLegend = references
+    .map((r, i) => {
+      const n = i + 1;
+      const type = refKindLabel(r.kind);
+      const directive = refDirective(r.kind);
+      return `Image ${n} is ${type} "@${r.label}": ${r.description || 'as seen in photo'}\n  ${directive}`;
+    })
+    .join('\n\n');
+
+  let finalPrompt = stripNonVisualSections(omniPrompt);
+  references.forEach((r, i) => {
+    const n = i + 1;
+    const marker = `Image ${n} (@${r.label})`;
+    finalPrompt = finalPrompt.split(`<<<element_${n}>>>`).join(marker);
+    finalPrompt = finalPrompt.split(`<<<image_${n}>>>`).join(marker);
+  });
+
+  const boundHint = hint ? bindReferenceMarkers(hint, references) : '';
+
+  const characterRefs = references.filter((r) => r.kind === 'character');
+  const castLockClause = buildCastLockClause(characterRefs);
+
+  return [
+    '### SYSTEM INSTRUCTION',
+    'Generate a high-fidelity cinematic photograph. No text, no speech bubbles, no watermark.',
+    castLockClause,
+    'Reference photos attached after this text are AUTHORITATIVE for character identity (face, hair, skin tone, outfit) and location decor. Text descriptions are secondary — always match the photos.',
+    `Format: ${aspectRatio} portrait orientation.`,
+    '',
+    '### REFERENCE LEGEND',
+    refLegend,
+    '',
+    '### SCENE DESCRIPTION',
+    finalPrompt,
+    '',
+    boundHint
+      ? `### USER HINTS (composition & blocking only — character faces/outfits MUST still match their reference photo in the legend above)\n${boundHint}`
+      : '',
+    '',
+    '### STYLE GUIDE',
+    'Hyper-realistic cinematic movie still, high resolution, professional lighting, 8k, photorealistic.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function refKindLabel(kind: SceneKeyframeReference['kind']): string {
+  switch (kind) {
+    case 'character':
+      return 'Person';
+    case 'location':
+      return 'Location';
+    case 'continuity':
+      return 'Continuity frame';
+  }
+}
+
+/** Per-kind directive — mirrors nano-banana-image-editor roleDirective. */
+function refDirective(kind: SceneKeyframeReference['kind']): string {
+  switch (kind) {
+    case 'character':
+      return 'ROLE: IDENTITY reference. Match face, hair, skin tone and outfit from THIS photo. Do NOT copy the pose, background or studio lighting from this reference — re-light and re-pose this person naturally into the scene environment shown in Image 1.';
+    case 'location':
+      return 'ROLE: SCENE CANVAS. This is the scene environment — decor, architecture, materials and lighting. All characters must be placed and lit naturally within THIS space.';
+    case 'continuity':
+      return 'ROLE: CONTINUITY reference. Same shot at a later moment — preserve subjects, decor and framing from THIS photo unless the instruction explicitly overrides.';
+  }
+}
+
+function buildCastLockClause(
+  characterRefs: SceneKeyframeReference[],
+): string {
+  if (characterRefs.length === 0) {
+    return 'No strangers rule: do NOT invent walk-on characters, waiters, bystanders or extras not explicitly described.';
+  }
+  const names = characterRefs.map((r) => `@${r.label}`).join(', ');
+  return [
+    `CAST LOCK: The scene contains EXACTLY ${characterRefs.length} named character(s): ${names}. Do NOT add waiters, bystanders, extras or any person not in this list.`,
+    'Identity rule: each listed character MUST look like their numbered reference photo — not a generic interpretation of the text description.',
+  ].join(' ');
+}
+
+/**
+ * Bind catalog names to numbered image slots so the model correlates text
+ * with the multimodal images that follow. Handles @Name and bare Name.
+ * Must run on a string that does NOT already contain Image N (@…) markers.
+ */
+function bindReferenceMarkers(
+  text: string,
+  references: SceneKeyframeReference[],
+): string {
+  if (!text.trim() || references.length === 0) return text;
+
+  let out = text;
+  const indexed = references.map((ref, i) => ({ ref, slot: i + 1 }));
+  const sorted = [...indexed].sort(
+    (a, b) => b.ref.label.length - a.ref.label.length,
+  );
+
+  for (const { ref, slot } of sorted) {
+    const marker = `Image ${slot} (@${ref.label})`;
+    const name = escapeRegex(ref.label);
+    // @Name → Image N (@Name)
+    out = out.replace(new RegExp(`@${name}\\b`, 'gi'), marker);
+    // bare Name (not already part of a marker) → Image N (@Name)
+    out = out.replace(
+      new RegExp(`(?<![\\w(@])\\b${name}\\b(?![\\w)])`, 'gi'),
+      marker,
+    );
+  }
+  return out;
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Drop the sections of the Omni prompt that aren't visual (## Dialogue and
+ * ## References). The keyframe model should never see quoted speech — that's
+ * what triggers comic-bubble rendering. The reference legend is already
+ * expressed via image inputs + the bespoke refLegend above.
+ */
+function stripNonVisualSections(prompt: string): string {
+  const lines = prompt.split('\n');
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^##\s+(Dialogue|References)\b/i.test(line)) {
+      skipping = true;
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      skipping = false;
+    }
+    if (!skipping) out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+>>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 async function toInlineData(
   imageUrl: string,
 ): Promise<{ mimeType: string; data: string } | null> {

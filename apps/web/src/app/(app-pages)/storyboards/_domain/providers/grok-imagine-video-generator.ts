@@ -37,6 +37,58 @@ import type {
 } from '../video-generator';
 
 const XAI_BASE_URL = process.env.XAI_BASE_URL ?? 'https://api.x.ai';
+const SYSTEM_INSTRUCTIONS =
+  " Strictly maintain the reference image's composition and framing. Do not add any new characters or subjects not explicitly mentioned. Ensure visual consistency. No text overlays.";
+const GROK_PROMPT_LIMIT = 3900;
+
+export interface GrokPayloadPreviewInput {
+  model: string;
+  imageUrl: string;
+  motionPrompt: string;
+  durationSeconds?: number;
+  aspectRatio?: AnimateInput['aspectRatio'];
+  resolution?: AnimateInput['resolution'];
+  cast: Array<{ name: string; visualDescriptor: string | null }>;
+}
+
+export interface GrokPayloadPreviewResult {
+  originalPrompt: string;
+  substitutedPrompt: string;
+  body: Record<string, any>;
+}
+
+export function buildGrokPayloadPreview(
+  input: GrokPayloadPreviewInput,
+): GrokPayloadPreviewResult {
+  // Keep character names in the final prompt for readability and explicit
+  // speaker mapping (Cast legend already binds names to descriptors).
+  let substitutedPrompt = input.motionPrompt;
+
+  const maxContentLength = GROK_PROMPT_LIMIT - SYSTEM_INSTRUCTIONS.length;
+  if (substitutedPrompt.length > maxContentLength) {
+    substitutedPrompt = truncateAtSentence(substitutedPrompt, maxContentLength);
+  }
+  substitutedPrompt += SYSTEM_INSTRUCTIONS;
+
+  const body: Record<string, any> = {
+    model: input.model,
+    prompt: substitutedPrompt,
+    image: { url: input.imageUrl },
+  };
+  if (input.durationSeconds) {
+    body.duration = clamp(input.durationSeconds, 1, 15);
+  }
+  if (input.aspectRatio) body.aspect_ratio = input.aspectRatio;
+  if (input.resolution && input.resolution !== '1080p') {
+    body.resolution = input.resolution;
+  }
+
+  return {
+    originalPrompt: input.motionPrompt,
+    substitutedPrompt,
+    body,
+  };
+}
 
 export class GrokImagineVideoGenerator implements VideoGenerator {
   readonly id = 'grok-imagine';
@@ -81,39 +133,16 @@ export class GrokImagineVideoGenerator implements VideoGenerator {
       visualDescriptor: r.visualDescriptor ?? null,
     }));
 
-    // 2. Build unique short identifiers for each character so Grok can
-    // distinguish them unambiguously (unlike the generic "the man"/"the woman"
-    // from substituteVisualDescriptors which breaks with multiple same-gender chars).
-    let substitutedPrompt = substituteForGrok(input.motionPrompt, cast);
-
-    // Append consistency guard.
-    const SYSTEM_INSTRUCTIONS = " Strictly maintain the reference image's composition and framing. Do not add any new characters or subjects not explicitly mentioned. Ensure visual consistency. No text overlays.";
-
-    // Grok hard limit: 4096 chars. Safe margin for UTF-8 encoding.
-    const GROK_PROMPT_LIMIT = 3900;
-    const maxContentLength = GROK_PROMPT_LIMIT - SYSTEM_INSTRUCTIONS.length;
-
-    if (substitutedPrompt.length > maxContentLength) {
-      substitutedPrompt = truncateAtSentence(substitutedPrompt, maxContentLength);
-    }
-
-    substitutedPrompt += SYSTEM_INSTRUCTIONS;
-
-    // 3. Assemble the final body.
-    // We strictly avoid sending the character names to prevent content moderation.
-    const body: Record<string, any> = {
+    const preview = buildGrokPayloadPreview({
       model: this.model,
-      prompt: substitutedPrompt,
-      image: { url: input.imageUrl },
-    };
-
-    if (input.durationSeconds) {
-      body.duration = clamp(input.durationSeconds, 1, 15);
-    }
-    if (input.aspectRatio) body.aspect_ratio = input.aspectRatio;
-    if (input.resolution && input.resolution !== '1080p') {
-      body.resolution = input.resolution;
-    }
+      imageUrl: input.imageUrl,
+      motionPrompt: input.motionPrompt,
+      durationSeconds: input.durationSeconds,
+      aspectRatio: input.aspectRatio,
+      resolution: input.resolution,
+      cast,
+    });
+    const { substitutedPrompt, body } = preview;
 
     const res = await fetch(`${XAI_BASE_URL}/v1/videos/generations`, {
       method: 'POST',
@@ -279,17 +308,28 @@ function substituteForGrok(
 ): string {
   if (!text || !cast.length) return text;
 
-  let out = text;
   const sorted = [...cast].sort((a, b) => b.name.length - a.name.length);
+  const lines = text.split('\n');
+  let inDialogueSection = false;
 
-  for (const person of sorted) {
-    const tag = buildGrokTag(person.visualDescriptor);
-    const escapedName = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:@)?\\b${escapedName}\\b`, 'gu');
-    out = out.replace(regex, tag);
-  }
+  const out = lines.map((line) => {
+    if (/^\s*##\s+/.test(line)) {
+      inDialogueSection = /^\s*##\s+(dialogue|dialog)\b/i.test(line);
+      return line;
+    }
+    if (inDialogueSection) return line;
 
-  return out;
+    let replaced = line;
+    for (const person of sorted) {
+      const tag = buildGrokTag(person.visualDescriptor);
+      const escapedName = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(?:@)?\\b${escapedName}\\b`, 'gu');
+      replaced = replaced.replace(regex, tag);
+    }
+    return replaced;
+  });
+
+  return out.join('\n');
 }
 
 /**

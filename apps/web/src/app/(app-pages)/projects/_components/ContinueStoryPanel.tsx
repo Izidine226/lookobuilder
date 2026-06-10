@@ -163,7 +163,7 @@ export function ContinueStoryPanel({
             </Label>
             <Slider
               min={1}
-              max={8}
+              max={15}
               step={1}
               value={[targetCount]}
               onValueChange={([v]) => setTargetCount(v)}

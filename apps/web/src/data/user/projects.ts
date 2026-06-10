@@ -26,35 +26,81 @@ import type {
 
 export async function listProjects(): Promise<Project[]> {
   const supabase = await createSupabaseClient();
-  // Single round-trip: counts + story/style in the same select. The previous
-  // implementation issued a second `.in('id', ids)` query → 2x latency on the
-  // projects landing page.
+  // Keep the first query lightweight to avoid statement timeouts on large
+  // datasets (RLS + multiple embedded counts can be expensive).
   const { data, error } = await supabase
     .from('series')
     // biome-ignore lint/suspicious/noExplicitAny: story/style columns added after gen-types
-    .select(
-      `id, title, description, story, style, created_at, updated_at,
-       episodes:episodes(count),
-       scenes:scenes(count),
-       characters:characters(count),
-       locations:locations(count)` as any,
-    )
+    .select('id, title, description, story, style, created_at, updated_at' as any)
     .order('updated_at', { ascending: false });
   if (error) throw new Error(error.message);
 
   // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-  return ((data ?? []) as any[]).map((r) => ({
-    id: r.id,
-    title: r.title,
-    story: r.story ?? '',
-    style: r.style ?? 'natural',
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-    episodeCount: r.episodes?.[0]?.count ?? 0,
-    sceneCount: r.scenes?.[0]?.count ?? 0,
-    characterCount: r.characters?.[0]?.count ?? 0,
-    locationCount: r.locations?.[0]?.count ?? 0,
-  }));
+  const rows = (data ?? []) as any[];
+  if (rows.length === 0) return [];
+
+  const countByProjectId = new Map<
+    string,
+    {
+      episodes: number;
+      scenes: number;
+      characters: number;
+      locations: number;
+    }
+  >();
+
+  // Run per-project count queries without row payloads (head=true).
+  // This is slower than embedded counts but far more resilient to SQL timeouts.
+  for (const row of rows) {
+    const projectId = row.id as string;
+
+    const [episodesRes, scenesRes, charsRes, locsRes] = await Promise.all([
+      supabase
+        .from('episodes')
+        .select('id', { count: 'exact', head: true })
+        .eq('series_id', projectId),
+      supabase
+        .from('scenes')
+        .select('id', { count: 'exact', head: true })
+        .eq('series_id', projectId),
+      supabase
+        .from('characters')
+        .select('id', { count: 'exact', head: true })
+        .eq('series_id', projectId),
+      supabase
+        .from('locations')
+        .select('id', { count: 'exact', head: true })
+        .eq('series_id', projectId),
+    ]);
+
+    if (episodesRes.error) throw new Error(episodesRes.error.message);
+    if (scenesRes.error) throw new Error(scenesRes.error.message);
+    if (charsRes.error) throw new Error(charsRes.error.message);
+    if (locsRes.error) throw new Error(locsRes.error.message);
+
+    countByProjectId.set(projectId, {
+      episodes: episodesRes.count ?? 0,
+      scenes: scenesRes.count ?? 0,
+      characters: charsRes.count ?? 0,
+      locations: locsRes.count ?? 0,
+    });
+  }
+
+  return rows.map((r) => {
+    const counts = countByProjectId.get(r.id as string);
+    return {
+      id: r.id,
+      title: r.title,
+      story: r.story ?? '',
+      style: r.style ?? 'natural',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      episodeCount: counts?.episodes ?? 0,
+      sceneCount: counts?.scenes ?? 0,
+      characterCount: counts?.characters ?? 0,
+      locationCount: counts?.locations ?? 0,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

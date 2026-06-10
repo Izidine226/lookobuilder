@@ -7,6 +7,9 @@ import {
   animateSceneAction,
   applySceneVideoGenerationAction,
   deleteSceneVideoGenerationAction,
+  exportSceneGrokImageAdaptationInputDraftAction,
+  exportSceneGrokPromptImageAdaptedPreviewAction,
+  exportSceneGrokPromptPreviewAction,
   generateActionPlanAction,
   pollSceneVideoAction,
   setSceneVideoTrimAction,
@@ -51,6 +54,7 @@ import {
   Captions,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   Film,
   Mic,
@@ -135,7 +139,36 @@ interface SceneVideoPanelProps {
 const ALL_DURATIONS = [3, 5, 7, 10, 12, 15] as const;
 /** Conservative fallback used while the provider list is still loading. */
 const FALLBACK_DURATIONS = [5, 10] as const;
+/** Keep initial history mount light: render only the newest N cards first. */
+const INITIAL_HISTORY_VISIBLE = 5;
 type DurationSec = number;
+const GEMINI_PAYLOAD_DEBUG_MARKER = '[GEMINI_PAYLOAD_DEBUG]';
+
+function extractGeminiPayloadDebug(errorText: string): string {
+  const markerIndex = errorText.indexOf(GEMINI_PAYLOAD_DEBUG_MARKER);
+  if (markerIndex === -1) return '';
+  return errorText.slice(markerIndex + GEMINI_PAYLOAD_DEBUG_MARKER.length).trim();
+}
+
+function stripGeminiPayloadDebug(errorText: string): string {
+  const markerIndex = errorText.indexOf(GEMINI_PAYLOAD_DEBUG_MARKER);
+  if (markerIndex === -1) return errorText;
+  return errorText.slice(0, markerIndex).trim();
+}
+
+function toDebugPanelContent(errorText: string): string {
+  const extracted = extractGeminiPayloadDebug(errorText);
+  if (extracted) return extracted;
+  return JSON.stringify(
+    {
+      stage: 'image-adapted-grok-prompt',
+      error: stripGeminiPayloadDebug(errorText),
+      note: 'Aucun payload Gemini detaille n a ete capture pour cette erreur.',
+    },
+    null,
+    2,
+  );
+}
 
 /**
  * Phase 2 — animate the validated keyframe via the AI registry's video
@@ -176,8 +209,10 @@ export function SceneVideoPanel({
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
 
   const generatePlan = async (opts: { userPrompt?: string } = {}) => {
-    if (!action.trim() && !dialogue.trim()) {
-      toast.error('Écris au moins l\'action ou un dialogue avant.');
+    const manualPrompt = opts.userPrompt?.trim() ?? '';
+    const useManualPrompt = manualPrompt.length > 0;
+    if (!useManualPrompt && !action.trim() && !dialogue.trim()) {
+      toast.error('Écris une instruction dans le plan, ou au moins l\'action / le dialogue.');
       return;
     }
     setIsGeneratingPlan(true);
@@ -196,13 +231,13 @@ export function SceneVideoPanel({
         kind: m.kind,
       }));
       const res = await generateActionPlanAction({
-        action,
-        dialogue,
+        action: useManualPrompt ? '' : action,
+        dialogue: useManualPrompt ? '' : dialogue,
         cast,
         catalog,
-        currentPlan: actionPlan,
+        currentPlan: useManualPrompt ? '' : actionPlan,
         styleId,
-        userPrompt: opts.userPrompt,
+        userPrompt: manualPrompt || undefined,
         previousSceneId: previousSceneId ?? undefined,
       });
       if (res?.serverError) {
@@ -224,7 +259,11 @@ export function SceneVideoPanel({
         // Non-fatal — value is in state, will persist on next blur.
       }
       toast.success(
-        actionPlan.trim() ? 'Plan régénéré' : 'Plan d\'action généré',
+        useManualPrompt
+          ? 'Plan régénéré depuis ton instruction'
+          : actionPlan.trim()
+            ? 'Plan régénéré'
+            : 'Plan d\'action généré',
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Échec');
@@ -235,11 +274,43 @@ export function SceneVideoPanel({
   const [video, setVideo] = useState(initialVideo);
   const [videoLanguage, setVideoLanguage] = useState(initialVideo.language);
   const [generations, setGenerations] = useState(initialVideoGenerations);
+  const [historyVisibleCount, setHistoryVisibleCount] = useState(
+    INITIAL_HISTORY_VISIBLE,
+  );
+  const [historyLoadErrors, setHistoryLoadErrors] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [genBusyId, setGenBusyId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [isExportingGrok, setIsExportingGrok] = useState(false);
+  const [grokPreview, setGrokPreview] = useState('');
+  const [grokPreviewFilename, setGrokPreviewFilename] = useState(
+    'grok-prompt.txt',
+  );
+  const [grokPreviewError, setGrokPreviewError] = useState<string | null>(null);
+  const [grokPreviewLoading, setGrokPreviewLoading] = useState(false);
+  const [isCopyingPrompt, setIsCopyingPrompt] = useState(false);
+  const [grokImageAdaptedPreview, setGrokImageAdaptedPreview] = useState("");
+  const [grokImageAdaptedFilename, setGrokImageAdaptedFilename] = useState(
+    "grok-prompt-adapted.txt"
+  );
+  const [grokImageAdaptedError, setGrokImageAdaptedError] = useState<
+    string | null
+  >(null);
+  const [grokImageAdaptedLoading, setGrokImageAdaptedLoading] = useState(false);
+  const [grokAdaptationInputLoading, setGrokAdaptationInputLoading] =
+    useState(false);
+  const [grokAdaptationInputPrompt, setGrokAdaptationInputPrompt] = useState("");
+  const [geminiPayloadDebug, setGeminiPayloadDebug] = useState('');
+  const [isExportingImageAdaptedGrok, setIsExportingImageAdaptedGrok] =
+    useState(false);
+  const [isCopyingImageAdaptedPrompt, setIsCopyingImageAdaptedPrompt] =
+    useState(false);
 
   useEffect(() => {
     setGenerations(initialVideoGenerations);
+    setHistoryVisibleCount(INITIAL_HISTORY_VISIBLE);
+    setHistoryLoadErrors(new Set());
   }, [initialVideoGenerations]);
 
   // Persisted trim window. Local copy is updated on save (via the dialog)
@@ -386,6 +457,11 @@ export function SceneVideoPanel({
 
   const router = useRouter();
   const [isSplitting, setIsSplitting] = useState(false);
+  const displayedGenerations = generations.slice(0, historyVisibleCount);
+  const remainingHistoryCount = Math.max(
+    0,
+    generations.length - historyVisibleCount,
+  );
   const splitScene = async () => {
     if (!splitPreview) return;
     if (
@@ -562,6 +638,265 @@ export function SceneVideoPanel({
     }
   };
 
+  const exportGrokPrompts = async () => {
+    if (isExportingGrok) return;
+    if (!grokPreview.trim()) {
+      toast.error(grokPreviewError ?? 'Prompt Grok vide.');
+      return;
+    }
+    setIsExportingGrok(true);
+    try {
+      const blob = new Blob([grokPreview], {
+        type: 'text/plain;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = grokPreviewFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Prompt Grok exporté (.txt)');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Échec export Grok');
+    } finally {
+      setIsExportingGrok(false);
+    }
+  };
+
+  const copyGrokPrompt = async () => {
+    if (isCopyingPrompt) return;
+    if (!grokPreview.trim()) {
+      toast.error(grokPreviewError ?? 'Prompt Grok vide.');
+      return;
+    }
+    setIsCopyingPrompt(true);
+    try {
+      await navigator.clipboard.writeText(grokPreview);
+      toast.success('Prompt Grok copié');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Copie échouée');
+    } finally {
+      setIsCopyingPrompt(false);
+    }
+  };
+
+  const generateImageAdaptedGrokPrompt = async () => {
+    if (grokImageAdaptedLoading) return;
+    if (!startImageUrl) {
+      setGrokImageAdaptedPreview("");
+      setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
+      setGeminiPayloadDebug('');
+      setGrokImageAdaptedError(
+        "Sélectionne une image de départ pour adapter le prompt Grok."
+      );
+      return;
+    }
+    setGrokImageAdaptedLoading(true);
+    setGrokImageAdaptedError(null);
+    try {
+      const res = await exportSceneGrokPromptImageAdaptedPreviewAction({
+        sceneId,
+        projectId,
+        action,
+        actionPlan,
+        dialogue,
+        startImageUrl,
+        aspectRatio: "9:16",
+      });
+      if (res?.serverError) {
+        setGrokImageAdaptedPreview("");
+        setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
+        setGeminiPayloadDebug(toDebugPanelContent(res.serverError));
+        setGrokImageAdaptedError(stripGeminiPayloadDebug(res.serverError));
+        return;
+      }
+      const data = res?.data;
+      if (!data) {
+        setGrokImageAdaptedPreview("");
+        setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
+        setGeminiPayloadDebug('');
+        setGrokImageAdaptedError(
+          "Réponse vide pendant l'adaptation du prompt Grok."
+        );
+        return;
+      }
+      setGrokImageAdaptedPreview(data.content);
+      setGrokImageAdaptedFilename(data.filename);
+      if (data.geminiPayloadDebug) {
+        setGeminiPayloadDebug(JSON.stringify(data.geminiPayloadDebug, null, 2));
+      } else {
+        setGeminiPayloadDebug(
+          JSON.stringify(
+            {
+              stage: 'image-adapted-grok-prompt',
+              warning: 'La reponse ne contient pas geminiPayloadDebug.',
+            },
+            null,
+            2,
+          ),
+        );
+      }
+      toast.success("Prompt Grok adapté avec les images");
+    } catch (err) {
+      setGrokImageAdaptedPreview("");
+      setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
+      const msg = err instanceof Error ? err.message : "Adaptation Grok échouée";
+      setGeminiPayloadDebug(toDebugPanelContent(msg));
+      setGrokImageAdaptedError(
+        stripGeminiPayloadDebug(msg)
+      );
+    } finally {
+      setGrokImageAdaptedLoading(false);
+    }
+  };
+
+  const previewImageAdaptationInputWithoutApi = async () => {
+    if (grokAdaptationInputLoading) return;
+    if (!startImageUrl) {
+      toast.error("Sélectionne une image de départ d'abord.");
+      return;
+    }
+    setGrokAdaptationInputLoading(true);
+    try {
+      const res = await exportSceneGrokImageAdaptationInputDraftAction({
+        sceneId,
+        projectId,
+        action,
+        actionPlan,
+        dialogue,
+        startImageUrl,
+        aspectRatio: "9:16",
+      });
+      if (res?.serverError) {
+        toast.error(res.serverError);
+        return;
+      }
+      const data = res?.data;
+      if (!data) {
+        toast.error("Réponse vide pour le draft sans API.");
+        return;
+      }
+      setGrokAdaptationInputPrompt(data.content);
+      setGeminiPayloadDebug(JSON.stringify(data.geminiDraftPayload, null, 2));
+      toast.success("Prompt d'entrée IA prêt (sans envoi API)");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Prévisualisation sans API échouée"
+      );
+    } finally {
+      setGrokAdaptationInputLoading(false);
+    }
+  };
+
+  const copyImageAdaptedGrokPrompt = async () => {
+    if (isCopyingImageAdaptedPrompt) return;
+    if (!grokImageAdaptedPreview.trim()) {
+      toast.error(grokImageAdaptedError ?? "Prompt Grok adapté vide.");
+      return;
+    }
+    setIsCopyingImageAdaptedPrompt(true);
+    try {
+      await navigator.clipboard.writeText(grokImageAdaptedPreview);
+      toast.success("Prompt Grok adapté copié");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Copie échouée");
+    } finally {
+      setIsCopyingImageAdaptedPrompt(false);
+    }
+  };
+
+  const exportImageAdaptedGrokPrompt = async () => {
+    if (isExportingImageAdaptedGrok) return;
+    if (!grokImageAdaptedPreview.trim()) {
+      toast.error(grokImageAdaptedError ?? "Prompt Grok adapté vide.");
+      return;
+    }
+    setIsExportingImageAdaptedGrok(true);
+    try {
+      const blob = new Blob([grokImageAdaptedPreview], {
+        type: "text/plain;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = grokImageAdaptedFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Prompt Grok adapté exporté (.txt)");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Échec export Grok");
+    } finally {
+      setIsExportingImageAdaptedGrok(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (!startImageUrl) {
+        setGrokPreview('');
+        setGrokPreviewFilename('grok-prompt.txt');
+        setGrokPreviewError(
+          "Sélectionne une image de départ pour construire le prompt Grok.",
+        );
+        return;
+      }
+      setGrokPreviewLoading(true);
+      setGrokPreviewError(null);
+      try {
+        const res = await exportSceneGrokPromptPreviewAction({
+          sceneId,
+          projectId,
+          action,
+          actionPlan,
+          dialogue,
+          startImageUrl,
+          aspectRatio: '9:16',
+        });
+        if (cancelled) return;
+        if (res?.serverError) {
+          setGrokPreview('');
+          setGrokPreviewFilename('grok-prompt.txt');
+          setGrokPreviewError(res.serverError);
+          return;
+        }
+        const data = res?.data;
+        if (!data) {
+          setGrokPreview('');
+          setGrokPreviewFilename('grok-prompt.txt');
+          setGrokPreviewError('Réponse vide pendant la prévisualisation Grok.');
+          return;
+        }
+        setGrokPreview(data.content);
+        setGrokPreviewFilename(data.filename);
+      } catch (err) {
+        if (cancelled) return;
+        setGrokPreview('');
+        setGrokPreviewFilename('grok-prompt.txt');
+        setGrokPreviewError(
+          err instanceof Error ? err.message : 'Prévisualisation Grok échouée',
+        );
+      } finally {
+        if (!cancelled) setGrokPreviewLoading(false);
+      }
+    }, 500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sceneId, projectId, action, actionPlan, dialogue, startImageUrl]);
+
+  useEffect(() => {
+    setGrokImageAdaptedPreview("");
+    setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
+    setGrokImageAdaptedError(null);
+  }, [sceneId, projectId, action, actionPlan, dialogue, startImageUrl]);
+
   return (
     <Card>
       <CardHeader className="pb-3">
@@ -702,12 +1037,14 @@ export function SceneVideoPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => generatePlan()}
+                onClick={() =>
+                  generatePlan({ userPrompt: actionPlan.trim() || undefined })
+                }
                 disabled={isGeneratingPlan}
                 className="h-7"
                 title={
                   actionPlan.trim()
-                    ? 'Régénère le plan caméra à partir de l\'action et du dialogue actuels'
+                    ? 'Régénère le plan depuis le texte saisi dans cette zone (prioritaire)'
                     : 'Génère un plan caméra à partir de l\'action et du dialogue'
                 }
               >
@@ -872,6 +1209,200 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
             )}
           </div>
         )}
+
+        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium">Prompt final Grok</p>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={copyGrokPrompt}
+                disabled={isCopyingPrompt || grokPreviewLoading || !grokPreview}
+                className="h-7 px-2 text-[11px]"
+              >
+                {isCopyingPrompt ? (
+                  <Spinner className="mr-1 size-3" />
+                ) : (
+                  <Copy className="mr-1 size-3" />
+                )}
+                Copier
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={exportGrokPrompts}
+                disabled={isExportingGrok || grokPreviewLoading || !grokPreview}
+                className="h-7 px-2 text-[11px]"
+                title="Exporter uniquement le prompt final envoyé à Grok (.txt)"
+              >
+                {isExportingGrok ? (
+                  <Spinner className="mr-1 size-3" />
+                ) : (
+                  <Download className="mr-1 size-3" />
+                )}
+                Exporter .txt
+              </Button>
+            </div>
+          </div>
+          <Textarea
+            value={grokPreview}
+            readOnly
+            rows={10}
+            placeholder={
+              grokPreviewLoading
+                ? 'Construction du prompt Grok…'
+                : 'Le prompt Grok apparaîtra ici.'
+            }
+            className="font-mono text-xs"
+          />
+          {grokPreviewError ? (
+            <p className="text-[11px] text-destructive">{grokPreviewError}</p>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              Preview auto basée sur action + plan caméra + dialogue.
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium">
+              Prompt de départ IA (sans envoi API)
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={previewImageAdaptationInputWithoutApi}
+              disabled={grokAdaptationInputLoading || !startImageUrl}
+              className="h-7 px-2 text-[11px]"
+              title="Préparer le prompt d'entrée de l'adaptation IA sans appel Gemini"
+            >
+              {grokAdaptationInputLoading ? (
+                <Spinner className="mr-1 size-3" />
+              ) : (
+                <Wand2 className="mr-1 size-3" />
+              )}
+              Voir sans API
+            </Button>
+          </div>
+          <Textarea
+            value={grokAdaptationInputPrompt}
+            readOnly
+            rows={8}
+            placeholder="Le prompt d'entrée IA apparaîtra ici sans envoi API."
+            className="font-mono text-xs"
+          />
+          <p className="text-[11px] text-muted-foreground">
+            C'est le texte de départ qui sert à construire le prompt final Grok
+            adapté avec images.
+          </p>
+        </div>
+
+        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium">Prompt Grok adapté avec images</p>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={generateImageAdaptedGrokPrompt}
+                disabled={grokImageAdaptedLoading || !startImageUrl}
+                className="h-7 px-2 text-[11px]"
+                title="Adapter le prompt via l'image principale + visages des personnages"
+              >
+                {grokImageAdaptedLoading ? (
+                  <Spinner className="mr-1 size-3" />
+                ) : (
+                  <Sparkles className="mr-1 size-3" />
+                )}
+                Adapter avec images
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={copyImageAdaptedGrokPrompt}
+                disabled={
+                  isCopyingImageAdaptedPrompt ||
+                  grokImageAdaptedLoading ||
+                  !grokImageAdaptedPreview
+                }
+                className="h-7 px-2 text-[11px]"
+              >
+                {isCopyingImageAdaptedPrompt ? (
+                  <Spinner className="mr-1 size-3" />
+                ) : (
+                  <Copy className="mr-1 size-3" />
+                )}
+                Copier
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={exportImageAdaptedGrokPrompt}
+                disabled={
+                  isExportingImageAdaptedGrok ||
+                  grokImageAdaptedLoading ||
+                  !grokImageAdaptedPreview
+                }
+                className="h-7 px-2 text-[11px]"
+                title="Exporter le prompt adapté (.txt)"
+              >
+                {isExportingImageAdaptedGrok ? (
+                  <Spinner className="mr-1 size-3" />
+                ) : (
+                  <Download className="mr-1 size-3" />
+                )}
+                Exporter .txt
+              </Button>
+            </div>
+          </div>
+          <Textarea
+            value={grokImageAdaptedPreview}
+            readOnly
+            rows={10}
+            placeholder={
+              grokImageAdaptedLoading
+                ? "Adaptation du prompt Grok en cours…"
+                : "Clique sur « Adapter avec images » pour générer une version adaptée."
+            }
+            className="font-mono text-xs"
+          />
+          {grokImageAdaptedError ? (
+            <p className="text-[11px] text-destructive">{grokImageAdaptedError}</p>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              Nouvelle version basée sur l&apos;image de scène + photos personnages
+              (comparaison sans toucher au prompt actuel).
+            </p>
+          )}
+        </div>
+        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium">Payload Gemini envoye (debug)</p>
+          </div>
+          <Textarea
+            value={geminiPayloadDebug}
+            readOnly
+            rows={10}
+            placeholder={
+              grokImageAdaptedLoading
+                ? "Construction du payload Gemini…"
+                : "Le payload Gemini apparaitra ici apres « Adapter avec images »."
+            }
+            className="font-mono text-xs"
+          />
+          <p className="text-[11px] text-muted-foreground">
+            Contient model, systemInstruction, config et chaque part envoyee
+            (texte complet + metadonnees image, sans dump base64).
+          </p>
+        </div>
 
         {/* Duration audit — actionable info about the dialogue / video fit. */}
         {estimate.words > 0 && (
@@ -1082,9 +1613,10 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
               aussi listées dans le catalogue du projet.
             </p>
             <div className="flex max-h-[320px] flex-col gap-3 overflow-y-auto pr-1">
-              {generations.map((g) => {
+              {displayedGenerations.map((g) => {
                 const isActive =
                   video.status === 'ready' && video.url === g.videoUrl;
+                const hasMediaError = historyLoadErrors.has(g.id);
                 return (
                   <div
                     key={g.id}
@@ -1097,6 +1629,14 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
                       src={g.videoUrl}
                       controls
                       playsInline
+                      preload="none"
+                      onError={() => {
+                        setHistoryLoadErrors((prev) => {
+                          const next = new Set(prev);
+                          next.add(g.id);
+                          return next;
+                        });
+                      }}
                       className="mx-auto aspect-[9/16] w-full max-w-[140px] shrink-0 rounded bg-black object-contain"
                     />
                     <div className="flex min-w-0 flex-1 flex-col justify-between gap-2 text-[11px]">
@@ -1107,6 +1647,11 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
                         {isActive ? (
                           <span className="ml-2 font-medium text-primary">
                             (actif)
+                          </span>
+                        ) : null}
+                        {hasMediaError ? (
+                          <span className="ml-2 font-medium text-destructive">
+                            (URL inaccessible)
                           </span>
                         ) : null}
                       </div>
@@ -1177,6 +1722,12 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
                               setGenerations((prev) =>
                                 prev.filter((x) => x.id !== g.id),
                               );
+                              setHistoryLoadErrors((prev) => {
+                                if (!prev.has(g.id)) return prev;
+                                const next = new Set(prev);
+                                next.delete(g.id);
+                                return next;
+                              });
                               toast.success('Rendu retiré');
                               router.refresh();
                             } catch (err) {
@@ -1196,6 +1747,21 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
                 );
               })}
             </div>
+            {remainingHistoryCount > 0 && (
+              <div className="mt-2 flex justify-center">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px]"
+                  onClick={() =>
+                    setHistoryVisibleCount((v) => v + INITIAL_HISTORY_VISIBLE)
+                  }
+                >
+                  Voir plus ({remainingHistoryCount})
+                </Button>
+              </div>
+            )}
           </div>
         )}
 

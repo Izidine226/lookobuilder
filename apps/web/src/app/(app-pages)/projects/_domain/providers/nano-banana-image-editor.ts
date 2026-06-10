@@ -14,6 +14,8 @@
 import 'server-only';
 
 import { GoogleGenAI } from '@google/genai';
+import { logImageGeneration } from '../image-generation-logger';
+import { bindReferenceMarkers } from '../bind-reference-markers';
 import type {
   EditImageInput,
   EditImageOutput,
@@ -47,6 +49,7 @@ export class NanoBananaImageEditor implements ImageEditor {
     // is what stops gallery refs from leaking unwanted elements (props,
     // other characters, backgrounds) into the output.
     const refs = input.references ?? [];
+    const boundInstruction = bindReferenceMarkers(input.instruction, refs);
     const refLegend = refs
       .map((r, i) => {
         // i is 0-based; image index in the conversation = i + 2 (source = 1).
@@ -91,7 +94,7 @@ export class NanoBananaImageEditor implements ImageEditor {
         ? `Legend:\nImage 1: source scene to edit (everything not explicitly overridden by the instruction below stays from this image).\n\n${refLegend}`
         : '',
       '',
-      input.instruction,
+      boundInstruction,
     ]
       .filter(Boolean)
       .join('\n');
@@ -110,12 +113,76 @@ export class NanoBananaImageEditor implements ImageEditor {
       | { inlineData: { mimeType: string; data: string } }
     > = [{ text: prompt }, { inlineData: sourceInline }];
 
+    let refsAttached = 0;
+    let nextSlot = 2;
+    const refLogs: Array<{
+      label: string;
+      kind?: string;
+      role?: string;
+      imageUrl: string;
+      attached: boolean;
+      imageSlot?: number;
+    }> = [];
     for (const ref of refs) {
       const inline = await toInlineData(ref.imageUrl);
-      if (inline) parts.push({ inlineData: inline });
-      // Silently drop unreadable refs — the legend will still mention them
-      // by name; the model copes when one image is missing.
+      if (inline) {
+        parts.push({ inlineData: inline });
+        refsAttached++;
+        refLogs.push({
+          label: ref.label,
+          kind: ref.kind,
+          role: ref.role,
+          imageUrl: ref.imageUrl,
+          attached: true,
+          imageSlot: nextSlot++,
+        });
+      } else {
+        console.warn('[NanaBanana editor] ref dropped — could not decode URL', {
+          label: ref.label,
+          role: ref.role,
+          urlPrefix: ref.imageUrl.slice(0, 60),
+        });
+        refLogs.push({
+          label: ref.label,
+          kind: ref.kind,
+          role: ref.role,
+          imageUrl: ref.imageUrl,
+          attached: false,
+        });
+      }
     }
+    if (refs.length > 0 && refsAttached === 0) {
+      console.error('[NanaBanana editor] ALL refs failed to load — model will run without visual references', {
+        refLabels: refs.map((r) => r.label),
+      });
+    }
+
+    const partsSummary = parts.map((p) =>
+      'text' in p
+        ? `text(${p.text.length} chars)`
+        : `image(${p.inlineData.mimeType})`,
+    );
+
+    const writeLog = async (payload: {
+      success: boolean;
+      error?: string;
+      finishReason?: string;
+      outputImageUrl?: string;
+    }) => {
+      await logImageGeneration({
+        auditContext: input.auditContext,
+        provider: this.id,
+        model: MODEL,
+        modelPrompt: prompt,
+        sourceImageUrl: input.imageUrl,
+        refs: refLogs,
+        refsRequested: refs.length,
+        refsAttached,
+        partsSummary,
+        aspectRatio: aspect,
+        ...payload,
+      });
+    };
 
     let response;
     try {
@@ -134,9 +201,11 @@ export class NanoBananaImageEditor implements ImageEditor {
         message: msg,
         status,
         cause,
-        partsSummary: parts.map((p) =>
-          'text' in p ? `text(${p.text.length}c)` : `image(${p.inlineData.mimeType})`,
-        ),
+        partsSummary,
+      });
+      await writeLog({
+        success: false,
+        error: `${msg}${status ? ` [HTTP ${status}]` : ''}`,
       });
       throw new Error(
         `Nano Banana edit (${MODEL}) — ${msg}${cause ? ` [${typeof cause === 'string' ? cause : JSON.stringify(cause)}]` : ''}${status ? ` [HTTP ${status}]` : ''}`,
@@ -151,18 +220,29 @@ export class NanoBananaImageEditor implements ImageEditor {
       const inline = p.inlineData ?? p.inline_data;
       if (inline?.data) {
         const mime: string = inline.mimeType ?? inline.mime_type ?? 'image/png';
+        const dataUrl = `data:${mime};base64,${inline.data}`;
+        const finishReason =
+          typeof candidate?.finishReason === 'string'
+            ? candidate.finishReason
+            : undefined;
+        await writeLog({
+          success: true,
+          finishReason,
+          outputImageUrl: dataUrl,
+        });
         return {
-          imageUrl: `data:${mime};base64,${inline.data}`,
+          imageUrl: dataUrl,
           provider: this.id,
-          notes:
-            typeof candidate?.finishReason === 'string'
-              ? `finishReason=${candidate.finishReason}`
-              : undefined,
+          notes: finishReason ? `finishReason=${finishReason}` : undefined,
         };
       }
     }
 
     const text = response.text ?? '';
+    await writeLog({
+      success: false,
+      error: `Pas d'image retournée. ${text.slice(0, 200)}`,
+    });
     throw new Error(
       `Nano Banana edit n'a pas retourné d'image. ${text ? `Modèle : ${text.slice(0, 200)}` : ''}`,
     );
@@ -202,7 +282,11 @@ function roleDirective(role: EditReferenceRole): string {
       return 'ROLE: COMPOSITION reference. Copy ONLY the framing / camera angle / placement of subjects in the frame. Do NOT copy: subjects\' identity, clothing, lighting, decor.';
     case 'general':
     default:
-      return 'ROLE: General visual reference. Use this image as overall context for elements named in the instruction.';
+      // 'general' = user picked a gallery frame as a free visual anchor.
+      // The directive must be strong enough that the model actually pulls from
+      // it — "context for elements named" was too weak: if the instruction
+      // didn't name anything specific the model silently ignored the ref.
+      return 'ROLE: General visual anchor. Actively draw from this image: replicate its lighting palette, color grade, mood, spatial composition and any dominant visual elements (background, setting, props, atmosphere). Where the instruction does not prescribe something different, default to what this reference shows. Do NOT copy the identities, faces or clothing of the subjects in this reference unless they already appear in Image 1.';
   }
 }
 
@@ -218,17 +302,27 @@ async function toInlineData(
   if (!imageUrl) return null;
   if (imageUrl.startsWith('data:')) {
     const match = imageUrl.match(/^data:([^;]+);base64,(.+)$/);
-    if (!match) return null;
+    if (!match) {
+      console.warn('[NanaBanana editor] toInlineData: malformed data URL', imageUrl.slice(0, 60));
+      return null;
+    }
     return { mimeType: match[1], data: match[2] };
   }
-  if (!/^https?:\/\//i.test(imageUrl)) return null;
+  if (!/^https?:\/\//i.test(imageUrl)) {
+    console.warn('[NanaBanana editor] toInlineData: unsupported URL scheme', imageUrl.slice(0, 60));
+    return null;
+  }
   try {
     const res = await fetch(imageUrl);
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn('[NanaBanana editor] toInlineData: HTTP error', { status: res.status, url: imageUrl.slice(0, 80) });
+      return null;
+    }
     const buf = Buffer.from(await res.arrayBuffer());
     const mimeType = res.headers.get('content-type') ?? 'image/png';
     return { mimeType, data: buf.toString('base64') };
-  } catch {
+  } catch (err) {
+    console.error('[NanaBanana editor] toInlineData: fetch threw', { url: imageUrl.slice(0, 80), err });
     return null;
   }
 }

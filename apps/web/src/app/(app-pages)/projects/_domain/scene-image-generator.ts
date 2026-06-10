@@ -1,3 +1,5 @@
+import type { ImageGenAuditContext } from './image-generation-logger';
+
 /**
  * Scene-level keyframe generator.
  *
@@ -39,6 +41,8 @@ export interface SceneKeyframeInput {
    * plan", …). Lets the user iterate without rewriting action/dialogue.
    */
   hint?: string;
+  /** Optional audit context — written to logs/image-generations/ by the provider. */
+  auditContext?: ImageGenAuditContext;
 }
 
 export interface SceneKeyframeOutput {

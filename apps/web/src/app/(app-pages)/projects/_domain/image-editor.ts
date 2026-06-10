@@ -1,3 +1,5 @@
+import type { ImageGenAuditContext } from './image-generation-logger';
+
 /**
  * Pure domain contract for "edit an existing image with AI".
  *
@@ -69,6 +71,8 @@ export interface EditImageInput {
   references?: EditImageReference[];
   /** Output aspect ratio. Defaults to 9:16 to match the rest of the pipeline. */
   aspectRatio?: EditAspectRatio;
+  /** Optional audit context — written to logs/image-generations/ by the provider. */
+  auditContext?: ImageGenAuditContext;
 }
 
 export interface EditImageOutput {

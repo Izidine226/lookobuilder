@@ -34,10 +34,13 @@
 
 import 'server-only';
 
+import { logImageGeneration } from '../image-generation-logger';
+import { bindReferenceMarkers } from '../bind-reference-markers';
 import type {
   EditAspectRatio,
   EditImageInput,
   EditImageOutput,
+  EditReferenceRole,
   ImageEditor,
 } from '../image-editor';
 
@@ -68,8 +71,12 @@ export class OpenAIImageEditor implements ImageEditor {
     // raw fetch + FormData keeps the dependency surface flat (same approach
     // as the Kling / Grok / Nano Banana adapters).
     const form = new FormData();
+    const refs = (input.references ?? []).slice(0, 4);
+    const boundInstruction = bindReferenceMarkers(input.instruction, refs);
+    const modelPrompt = enrichPrompt(boundInstruction, refs);
+
     form.append('model', MODEL);
-    form.append('prompt', enrichPrompt(input.instruction));
+    form.append('prompt', modelPrompt);
     form.append('n', '1');
     form.append('size', size);
 
@@ -81,12 +88,77 @@ export class OpenAIImageEditor implements ImageEditor {
     }
     form.append('image[]', sourceBlob, fileNameFor('source', sourceBlob.type));
 
-    const refs = (input.references ?? []).slice(0, 4);
+    const refLogs: Array<{
+      label: string;
+      kind?: string;
+      role?: string;
+      imageUrl: string;
+      attached: boolean;
+      imageSlot?: number;
+    }> = [];
+    let refsAttached = 0;
+    let nextSlot = 2;
     for (let i = 0; i < refs.length; i++) {
       const blob = await urlToBlob(refs[i].imageUrl);
-      if (!blob) continue;
+      if (!blob) {
+        console.warn('[OpenAI editor] ref dropped — could not fetch URL', {
+          label: refs[i].label,
+          role: refs[i].role,
+          urlPrefix: refs[i].imageUrl.slice(0, 60),
+        });
+        refLogs.push({
+          label: refs[i].label,
+          kind: refs[i].kind,
+          role: refs[i].role,
+          imageUrl: refs[i].imageUrl,
+          attached: false,
+        });
+        continue;
+      }
       form.append('image[]', blob, fileNameFor(`ref_${i + 1}`, blob.type));
+      refsAttached++;
+      refLogs.push({
+        label: refs[i].label,
+        kind: refs[i].kind,
+        role: refs[i].role,
+        imageUrl: refs[i].imageUrl,
+        attached: true,
+        imageSlot: nextSlot++,
+      });
     }
+
+    const partsSummary = [
+      `text(prompt, ${modelPrompt.length} chars)`,
+      `image[0] source (${sourceBlob.type})`,
+      ...refLogs
+        .filter((r) => r.attached)
+        .map((r) => `image[${(r.imageSlot ?? 1) - 1}] ref ${r.label}`),
+    ];
+
+    const writeLog = async (payload: {
+      success: boolean;
+      error?: string;
+      outputImageUrl?: string;
+    }) => {
+      await logImageGeneration({
+        auditContext: input.auditContext,
+        provider: this.id,
+        model: MODEL,
+        modelPrompt,
+        sourceImageUrl: input.imageUrl,
+        refs: refLogs,
+        refsRequested: refs.length,
+        refsAttached,
+        partsSummary,
+        aspectRatio: aspect,
+        openAIMeta: {
+          model: MODEL,
+          size,
+          endpoint: `${OPENAI_BASE_URL}/v1/images/edits`,
+        },
+        ...payload,
+      });
+    };
 
     let res: Response;
     try {
@@ -97,14 +169,15 @@ export class OpenAIImageEditor implements ImageEditor {
       });
     } catch (err) {
       const e = err as Error;
+      await writeLog({ success: false, error: e.message });
       throw new Error(`OpenAI image edit — fetch failed: ${e.message}`);
     }
 
     if (!res.ok) {
       const body = await safeText(res);
-      throw new Error(
-        `OpenAI ${res.status}: ${truncate(body, 400)}`,
-      );
+      const errMsg = `OpenAI ${res.status}: ${truncate(body, 400)}`;
+      await writeLog({ success: false, error: errMsg });
+      throw new Error(errMsg);
     }
 
     // biome-ignore lint/suspicious/noExplicitAny: external API response
@@ -114,16 +187,21 @@ export class OpenAIImageEditor implements ImageEditor {
     const url: string | undefined = first?.url;
 
     if (b64) {
+      const dataUrl = `data:image/png;base64,${b64}`;
+      await writeLog({ success: true, outputImageUrl: dataUrl });
       return {
-        imageUrl: `data:image/png;base64,${b64}`,
+        imageUrl: dataUrl,
         provider: this.id,
       };
     }
     if (url) {
-      // gpt-image-1 returns b64_json by default — but we honour the URL
-      // shape if it ever comes through (cheap belt-and-suspenders).
+      await writeLog({ success: true, outputImageUrl: url });
       return { imageUrl: url, provider: this.id };
     }
+    await writeLog({
+      success: false,
+      error: "OpenAI n'a pas retourné d'image dans la réponse.",
+    });
     throw new Error("OpenAI n'a pas retourné d'image dans la réponse.");
   }
 }
@@ -132,16 +210,62 @@ export class OpenAIImageEditor implements ImageEditor {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Adds a tight guardrail so OpenAI doesn't treat the source as inspiration
- *  only. Mirrors the Nano Banana wrapper. */
-function enrichPrompt(instruction: string): string {
+/**
+ * Build the enriched prompt that GPT-Image receives.
+ *
+ * Mirrors the Nano Banana approach: every reference image gets a numbered
+ * legend entry with a typed role directive. Without this the model receives
+ * images[1..N] but has no idea which is which, and tends to ignore them.
+ *
+ * image[0] = source (Image 1)
+ * image[1..N] = references (Image 2, 3, …)
+ */
+function enrichPrompt(
+  instruction: string,
+  refs: Array<{ label: string; description?: string; role?: EditReferenceRole }>,
+): string {
+  const refLegend = refs
+    .map((r, i) => {
+      const desc = r.description?.trim() ? ` — ${r.description.trim()}` : '';
+      const directive = openAIRoleDirective(r.role ?? 'general');
+      return `Image ${i + 2}: ${r.label}${desc}\n  ${directive}`;
+    })
+    .join('\n\n');
+
   return [
-    'You are editing the FIRST image (the source). Preserve every element the instruction does not explicitly touch — same subjects, same setting, same lighting, same style.',
-    'Reference images that may follow are visual anchors for elements named in the instruction; keep their identity exact.',
+    'You are editing Image 1 (the source). Preserve every element the instruction does not explicitly touch — same subjects, same setting, same lighting, same style.',
+    refs.length > 0
+      ? 'Additional reference images follow Image 1. EACH has a typed role directive below — RESPECT IT STRICTLY.'
+      : '',
     'No text, no captions, no speech bubbles, no watermark anywhere in the output.',
+    refs.length > 0
+      ? `\nREFERENCE LEGEND:\nImage 1: source image to edit.\n\n${refLegend}`
+      : '',
     '',
     instruction,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Per-role directive for OpenAI. Kept intentionally close to the Nano Banana
+ * version (roleDirective) so both models receive equivalent guidance.
+ */
+function openAIRoleDirective(role: EditReferenceRole): string {
+  switch (role) {
+    case 'pose':
+      return 'ROLE: POSE-ONLY reference. Copy ONLY the body posture, head angle, gaze direction, hand position, and facial expression. Do NOT copy clothing, props, background, lighting, or other people from this image. Anything in Image 1 that contradicts the new pose (an extended hand holding an object while the pose shows hands at rest, etc.) is REMOVED.';
+    case 'identity':
+      return "ROLE: IDENTITY reference. Copy ONLY this subject's facial features, hair, skin tone and outfit. Do NOT copy pose, gaze, props, background, lighting, or camera angle.";
+    case 'lighting':
+      return 'ROLE: LIGHTING reference. Copy ONLY the lighting direction, color temperature, contrast and overall mood. Do NOT copy subjects, clothing, decor, pose, or framing.';
+    case 'composition':
+      return 'ROLE: COMPOSITION reference. Copy ONLY the framing, camera angle, and placement of subjects in frame. Do NOT copy subject identities, clothing, lighting, or decor.';
+    case 'general':
+    default:
+      return 'ROLE: General visual anchor. Actively draw from this image: replicate its lighting palette, color grade, mood, spatial composition and dominant visual elements (background, setting, props, atmosphere). Where the instruction does not prescribe something different, default to what this reference shows. Do NOT copy the identities, faces or clothing of subjects in this reference unless they already appear in Image 1.';
+  }
 }
 
 function aspectToOpenAISize(aspect: EditAspectRatio): string {
