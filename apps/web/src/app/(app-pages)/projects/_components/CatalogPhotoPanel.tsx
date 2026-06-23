@@ -16,18 +16,11 @@ import {
   createCharacterAction,
   createLocationAction,
   describeCharacterAction,
-<<<<<<< HEAD
   generateCatalogImageAction,
   updateCharacterAction,
   updateLocationAction,
 } from '@/data/user/projects';
 import { ImagePlus, Library, Plus, Sparkles, Upload, Wand2, X } from 'lucide-react';
-=======
-  updateCharacterAction,
-  updateLocationAction,
-} from '@/data/user/projects';
-import { ImagePlus, Plus, Sparkles, Trash2, Wand2 } from 'lucide-react';
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 import { resizeImageToDataUrl } from './lib/resize-image';
 import Image from 'next/image';
 import { useRef, useState, useTransition } from 'react';

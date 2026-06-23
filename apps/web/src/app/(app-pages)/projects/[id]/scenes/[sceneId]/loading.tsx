@@ -36,68 +36,33 @@ export default function Loading() {
 
         {/* Adapter trigger */}
         <div className="mt-2">
-          <Skeleton className="h-9 w-56" />
+          <Skeleton className="h-9 w-56 bg-white/5" />
         </div>
 
-        {/* Action / Dialogue / Library */}
-        <div className="mt-3 grid gap-4 md:grid-cols-[1fr_1fr_280px]">
-          <CardSkeleton textareaRows={10} withChips />
-          <CardSkeleton textareaRows={14} />
-          <div className="space-y-3 rounded-lg border p-4">
-            <Skeleton className="h-5 w-32" />
-            <Skeleton className="h-3 w-full" />
-            <div className="flex gap-2">
-              <Skeleton className="h-7 w-14" />
-              <Skeleton className="h-7 w-14" />
-              <Skeleton className="h-7 w-14" />
+        {/* New Layout Skeleton */}
+        <div className="mt-4 flex flex-col gap-8">
+          {/* Section Haut: Script (Action + Dialogue) */}
+          <div className="grid lg:grid-cols-2 gap-6 items-stretch">
+            <CardSkeleton textareaRows={12} />
+            <CardSkeleton textareaRows={12} />
+          </div>
+
+          {/* Section Bas: Médias Tabs */}
+          <div className="w-full flex flex-col gap-6">
+            {/* Tabs List */}
+            <div className="h-10 w-full rounded-lg bg-black/40 border border-white/5 backdrop-blur-sm p-1 grid grid-cols-4 gap-2">
+              <Skeleton className="h-full w-full rounded-md bg-white/5" />
+              <Skeleton className="h-full w-full rounded-md bg-white/5" />
+              <Skeleton className="h-full w-full rounded-md bg-white/5" />
+              <Skeleton className="h-full w-full rounded-md bg-white/5" />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <Skeleton className="aspect-square" />
-              <Skeleton className="aspect-square" />
-              <Skeleton className="aspect-square" />
-              <Skeleton className="aspect-square" />
+
+            {/* Default Tab Content (Images Clés) */}
+            <div className="mt-4 flex flex-col gap-6">
+              <FramePanelSkeleton />
+              <FramePanelSkeleton />
             </div>
           </div>
-        </div>
-
-        {/* AI helpers row */}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Skeleton className="h-9 w-52" />
-          <Skeleton className="h-9 w-60" />
-        </div>
-
-        {/* Phase 1 — start + end keyframes */}
-        <div className="mt-4 grid gap-3 lg:grid-cols-2">
-          <FramePanelSkeleton />
-          <FramePanelSkeleton />
-        </div>
-
-        {/* Phase 2 — video panel */}
-        <div className="mt-4 rounded-lg border p-4">
-          <div className="mb-3 flex items-start justify-between gap-3">
-            <div className="space-y-1.5">
-              <Skeleton className="h-5 w-44" />
-              <Skeleton className="h-3 w-72" />
-            </div>
-            <div className="flex items-center gap-2">
-              <Skeleton className="h-8 w-28" />
-              <Skeleton className="h-8 w-24" />
-            </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-[auto_1fr]">
-            <div className="flex gap-2">
-              <Skeleton className="aspect-[9/16] w-16" />
-              <Skeleton className="aspect-[9/16] w-16" />
-            </div>
-            <Skeleton className="h-20 w-full" />
-          </div>
-          <Skeleton className="mx-auto mt-3 aspect-[9/16] w-full max-w-[320px]" />
-        </div>
-
-        {/* Omni preview */}
-        <div className="mt-4 rounded-lg border p-4">
-          <Skeleton className="mb-2 h-5 w-40" />
-          <Skeleton className="h-24 w-full" />
         </div>
       </div>
     </div>

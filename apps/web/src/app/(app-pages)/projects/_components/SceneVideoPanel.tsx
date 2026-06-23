@@ -1,15 +1,13 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import '../_components/scene-editor.css';
 import { Spinner } from '@/components/ui/spinner';
 import {
   animateSceneAction,
   applySceneVideoGenerationAction,
   deleteSceneVideoGenerationAction,
   exportSceneGrokImageAdaptationInputDraftAction,
-  exportSceneGrokPromptImageAdaptedPreviewAction,
-  exportSceneGrokPromptPreviewAction,
   generateActionPlanAction,
   pollSceneVideoAction,
   setSceneVideoTrimAction,
@@ -54,7 +52,6 @@ import {
   Captions,
   ChevronDown,
   ChevronUp,
-  Copy,
   Download,
   Film,
   Mic,
@@ -142,33 +139,7 @@ const FALLBACK_DURATIONS = [5, 10] as const;
 /** Keep initial history mount light: render only the newest N cards first. */
 const INITIAL_HISTORY_VISIBLE = 5;
 type DurationSec = number;
-const GEMINI_PAYLOAD_DEBUG_MARKER = '[GEMINI_PAYLOAD_DEBUG]';
 
-function extractGeminiPayloadDebug(errorText: string): string {
-  const markerIndex = errorText.indexOf(GEMINI_PAYLOAD_DEBUG_MARKER);
-  if (markerIndex === -1) return '';
-  return errorText.slice(markerIndex + GEMINI_PAYLOAD_DEBUG_MARKER.length).trim();
-}
-
-function stripGeminiPayloadDebug(errorText: string): string {
-  const markerIndex = errorText.indexOf(GEMINI_PAYLOAD_DEBUG_MARKER);
-  if (markerIndex === -1) return errorText;
-  return errorText.slice(0, markerIndex).trim();
-}
-
-function toDebugPanelContent(errorText: string): string {
-  const extracted = extractGeminiPayloadDebug(errorText);
-  if (extracted) return extracted;
-  return JSON.stringify(
-    {
-      stage: 'image-adapted-grok-prompt',
-      error: stripGeminiPayloadDebug(errorText),
-      note: 'Aucun payload Gemini detaille n a ete capture pour cette erreur.',
-    },
-    null,
-    2,
-  );
-}
 
 /**
  * Phase 2 — animate the validated keyframe via the AI registry's video
@@ -228,7 +199,7 @@ export function SceneVideoPanel({
       // the Next.js 10MB body size limit.
       const catalog = mentionOptions.map((m) => ({
         name: m.name,
-        kind: m.kind,
+        kind: m.kind as 'character' | 'location',
       }));
       const res = await generateActionPlanAction({
         action: useManualPrompt ? '' : action,
@@ -282,30 +253,9 @@ export function SceneVideoPanel({
   );
   const [genBusyId, setGenBusyId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [isExportingGrok, setIsExportingGrok] = useState(false);
-  const [grokPreview, setGrokPreview] = useState('');
-  const [grokPreviewFilename, setGrokPreviewFilename] = useState(
-    'grok-prompt.txt',
-  );
-  const [grokPreviewError, setGrokPreviewError] = useState<string | null>(null);
-  const [grokPreviewLoading, setGrokPreviewLoading] = useState(false);
-  const [isCopyingPrompt, setIsCopyingPrompt] = useState(false);
-  const [grokImageAdaptedPreview, setGrokImageAdaptedPreview] = useState("");
-  const [grokImageAdaptedFilename, setGrokImageAdaptedFilename] = useState(
-    "grok-prompt-adapted.txt"
-  );
-  const [grokImageAdaptedError, setGrokImageAdaptedError] = useState<
-    string | null
-  >(null);
-  const [grokImageAdaptedLoading, setGrokImageAdaptedLoading] = useState(false);
   const [grokAdaptationInputLoading, setGrokAdaptationInputLoading] =
     useState(false);
   const [grokAdaptationInputPrompt, setGrokAdaptationInputPrompt] = useState("");
-  const [geminiPayloadDebug, setGeminiPayloadDebug] = useState('');
-  const [isExportingImageAdaptedGrok, setIsExportingImageAdaptedGrok] =
-    useState(false);
-  const [isCopyingImageAdaptedPrompt, setIsCopyingImageAdaptedPrompt] =
-    useState(false);
 
   useEffect(() => {
     setGenerations(initialVideoGenerations);
@@ -638,120 +588,6 @@ export function SceneVideoPanel({
     }
   };
 
-  const exportGrokPrompts = async () => {
-    if (isExportingGrok) return;
-    if (!grokPreview.trim()) {
-      toast.error(grokPreviewError ?? 'Prompt Grok vide.');
-      return;
-    }
-    setIsExportingGrok(true);
-    try {
-      const blob = new Blob([grokPreview], {
-        type: 'text/plain;charset=utf-8',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = grokPreviewFilename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      toast.success('Prompt Grok exporté (.txt)');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Échec export Grok');
-    } finally {
-      setIsExportingGrok(false);
-    }
-  };
-
-  const copyGrokPrompt = async () => {
-    if (isCopyingPrompt) return;
-    if (!grokPreview.trim()) {
-      toast.error(grokPreviewError ?? 'Prompt Grok vide.');
-      return;
-    }
-    setIsCopyingPrompt(true);
-    try {
-      await navigator.clipboard.writeText(grokPreview);
-      toast.success('Prompt Grok copié');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Copie échouée');
-    } finally {
-      setIsCopyingPrompt(false);
-    }
-  };
-
-  const generateImageAdaptedGrokPrompt = async () => {
-    if (grokImageAdaptedLoading) return;
-    if (!startImageUrl) {
-      setGrokImageAdaptedPreview("");
-      setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
-      setGeminiPayloadDebug('');
-      setGrokImageAdaptedError(
-        "Sélectionne une image de départ pour adapter le prompt Grok."
-      );
-      return;
-    }
-    setGrokImageAdaptedLoading(true);
-    setGrokImageAdaptedError(null);
-    try {
-      const res = await exportSceneGrokPromptImageAdaptedPreviewAction({
-        sceneId,
-        projectId,
-        action,
-        actionPlan,
-        dialogue,
-        startImageUrl,
-        aspectRatio: "9:16",
-      });
-      if (res?.serverError) {
-        setGrokImageAdaptedPreview("");
-        setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
-        setGeminiPayloadDebug(toDebugPanelContent(res.serverError));
-        setGrokImageAdaptedError(stripGeminiPayloadDebug(res.serverError));
-        return;
-      }
-      const data = res?.data;
-      if (!data) {
-        setGrokImageAdaptedPreview("");
-        setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
-        setGeminiPayloadDebug('');
-        setGrokImageAdaptedError(
-          "Réponse vide pendant l'adaptation du prompt Grok."
-        );
-        return;
-      }
-      setGrokImageAdaptedPreview(data.content);
-      setGrokImageAdaptedFilename(data.filename);
-      if (data.geminiPayloadDebug) {
-        setGeminiPayloadDebug(JSON.stringify(data.geminiPayloadDebug, null, 2));
-      } else {
-        setGeminiPayloadDebug(
-          JSON.stringify(
-            {
-              stage: 'image-adapted-grok-prompt',
-              warning: 'La reponse ne contient pas geminiPayloadDebug.',
-            },
-            null,
-            2,
-          ),
-        );
-      }
-      toast.success("Prompt Grok adapté avec les images");
-    } catch (err) {
-      setGrokImageAdaptedPreview("");
-      setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
-      const msg = err instanceof Error ? err.message : "Adaptation Grok échouée";
-      setGeminiPayloadDebug(toDebugPanelContent(msg));
-      setGrokImageAdaptedError(
-        stripGeminiPayloadDebug(msg)
-      );
-    } finally {
-      setGrokImageAdaptedLoading(false);
-    }
-  };
-
   const previewImageAdaptationInputWithoutApi = async () => {
     if (grokAdaptationInputLoading) return;
     if (!startImageUrl) {
@@ -779,7 +615,6 @@ export function SceneVideoPanel({
         return;
       }
       setGrokAdaptationInputPrompt(data.content);
-      setGeminiPayloadDebug(JSON.stringify(data.geminiDraftPayload, null, 2));
       toast.success("Prompt d'entrée IA prêt (sans envoi API)");
     } catch (err) {
       toast.error(
@@ -790,126 +625,24 @@ export function SceneVideoPanel({
     }
   };
 
-  const copyImageAdaptedGrokPrompt = async () => {
-    if (isCopyingImageAdaptedPrompt) return;
-    if (!grokImageAdaptedPreview.trim()) {
-      toast.error(grokImageAdaptedError ?? "Prompt Grok adapté vide.");
-      return;
-    }
-    setIsCopyingImageAdaptedPrompt(true);
-    try {
-      await navigator.clipboard.writeText(grokImageAdaptedPreview);
-      toast.success("Prompt Grok adapté copié");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Copie échouée");
-    } finally {
-      setIsCopyingImageAdaptedPrompt(false);
-    }
-  };
 
-  const exportImageAdaptedGrokPrompt = async () => {
-    if (isExportingImageAdaptedGrok) return;
-    if (!grokImageAdaptedPreview.trim()) {
-      toast.error(grokImageAdaptedError ?? "Prompt Grok adapté vide.");
-      return;
-    }
-    setIsExportingImageAdaptedGrok(true);
-    try {
-      const blob = new Blob([grokImageAdaptedPreview], {
-        type: "text/plain;charset=utf-8",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = grokImageAdaptedFilename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      toast.success("Prompt Grok adapté exporté (.txt)");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Échec export Grok");
-    } finally {
-      setIsExportingImageAdaptedGrok(false);
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      if (!startImageUrl) {
-        setGrokPreview('');
-        setGrokPreviewFilename('grok-prompt.txt');
-        setGrokPreviewError(
-          "Sélectionne une image de départ pour construire le prompt Grok.",
-        );
-        return;
-      }
-      setGrokPreviewLoading(true);
-      setGrokPreviewError(null);
-      try {
-        const res = await exportSceneGrokPromptPreviewAction({
-          sceneId,
-          projectId,
-          action,
-          actionPlan,
-          dialogue,
-          startImageUrl,
-          aspectRatio: '9:16',
-        });
-        if (cancelled) return;
-        if (res?.serverError) {
-          setGrokPreview('');
-          setGrokPreviewFilename('grok-prompt.txt');
-          setGrokPreviewError(res.serverError);
-          return;
-        }
-        const data = res?.data;
-        if (!data) {
-          setGrokPreview('');
-          setGrokPreviewFilename('grok-prompt.txt');
-          setGrokPreviewError('Réponse vide pendant la prévisualisation Grok.');
-          return;
-        }
-        setGrokPreview(data.content);
-        setGrokPreviewFilename(data.filename);
-      } catch (err) {
-        if (cancelled) return;
-        setGrokPreview('');
-        setGrokPreviewFilename('grok-prompt.txt');
-        setGrokPreviewError(
-          err instanceof Error ? err.message : 'Prévisualisation Grok échouée',
-        );
-      } finally {
-        if (!cancelled) setGrokPreviewLoading(false);
-      }
-    }, 500);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [sceneId, projectId, action, actionPlan, dialogue, startImageUrl]);
-
-  useEffect(() => {
-    setGrokImageAdaptedPreview("");
-    setGrokImageAdaptedFilename("grok-prompt-adapted.txt");
-    setGrokImageAdaptedError(null);
-  }, [sceneId, projectId, action, actionPlan, dialogue, startImageUrl]);
 
   return (
-    <Card>
-      <CardHeader className="pb-3">
+    <div className="se-content-card">
+      <div className="se-content-card-header pb-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <Film className="size-4 text-primary" /> Vidéo de la scène
-            </CardTitle>
-            <p className="text-[11px] text-muted-foreground">
-              Phase 2 : le fournisseur sélectionné interpole entre l'image de
-              départ et l'image d'arrivée (si présente) en suivant ton plan
-              d'action. Le décor et les personnages restent fidèles.
-            </p>
+          <div className="flex items-center gap-2.5">
+            <span className="se-icon-badge se-icon-badge--video">
+              <Film className="size-3.5" />
+            </span>
+            <div>
+              <h3 className="text-sm font-semibold">Vidéo de la scène</h3>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Phase 2 : le fournisseur sélectionné interpole entre l'image de
+                départ et l'image d'arrivée (si présente) en suivant ton plan
+                d'action.
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {providers.length > 0 && (
@@ -1007,9 +740,9 @@ export function SceneVideoPanel({
             </Button>
           </div>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="space-y-3">
+      <div className="se-content-card-body space-y-4 p-4">
         {!hasStartFrame && (
           <p className="rounded-md border border-dashed bg-muted/10 px-3 py-2 text-xs text-muted-foreground">
             Génère et sélectionne au moins une <strong>image de départ</strong>{' '}
@@ -1212,63 +945,6 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
 
         <div className="space-y-2 rounded-md border bg-muted/10 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium">Prompt final Grok</p>
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={copyGrokPrompt}
-                disabled={isCopyingPrompt || grokPreviewLoading || !grokPreview}
-                className="h-7 px-2 text-[11px]"
-              >
-                {isCopyingPrompt ? (
-                  <Spinner className="mr-1 size-3" />
-                ) : (
-                  <Copy className="mr-1 size-3" />
-                )}
-                Copier
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={exportGrokPrompts}
-                disabled={isExportingGrok || grokPreviewLoading || !grokPreview}
-                className="h-7 px-2 text-[11px]"
-                title="Exporter uniquement le prompt final envoyé à Grok (.txt)"
-              >
-                {isExportingGrok ? (
-                  <Spinner className="mr-1 size-3" />
-                ) : (
-                  <Download className="mr-1 size-3" />
-                )}
-                Exporter .txt
-              </Button>
-            </div>
-          </div>
-          <Textarea
-            value={grokPreview}
-            readOnly
-            rows={10}
-            placeholder={
-              grokPreviewLoading
-                ? 'Construction du prompt Grok…'
-                : 'Le prompt Grok apparaîtra ici.'
-            }
-            className="font-mono text-xs"
-          />
-          {grokPreviewError ? (
-            <p className="text-[11px] text-destructive">{grokPreviewError}</p>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">
-              Preview auto basée sur action + plan caméra + dialogue.
-            </p>
-          )}
-        </div>
-
-        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-medium">
               Prompt de départ IA (sans envoi API)
             </p>
@@ -1299,108 +975,6 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
           <p className="text-[11px] text-muted-foreground">
             C'est le texte de départ qui sert à construire le prompt final Grok
             adapté avec images.
-          </p>
-        </div>
-
-        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium">Prompt Grok adapté avec images</p>
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={generateImageAdaptedGrokPrompt}
-                disabled={grokImageAdaptedLoading || !startImageUrl}
-                className="h-7 px-2 text-[11px]"
-                title="Adapter le prompt via l'image principale + visages des personnages"
-              >
-                {grokImageAdaptedLoading ? (
-                  <Spinner className="mr-1 size-3" />
-                ) : (
-                  <Sparkles className="mr-1 size-3" />
-                )}
-                Adapter avec images
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={copyImageAdaptedGrokPrompt}
-                disabled={
-                  isCopyingImageAdaptedPrompt ||
-                  grokImageAdaptedLoading ||
-                  !grokImageAdaptedPreview
-                }
-                className="h-7 px-2 text-[11px]"
-              >
-                {isCopyingImageAdaptedPrompt ? (
-                  <Spinner className="mr-1 size-3" />
-                ) : (
-                  <Copy className="mr-1 size-3" />
-                )}
-                Copier
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={exportImageAdaptedGrokPrompt}
-                disabled={
-                  isExportingImageAdaptedGrok ||
-                  grokImageAdaptedLoading ||
-                  !grokImageAdaptedPreview
-                }
-                className="h-7 px-2 text-[11px]"
-                title="Exporter le prompt adapté (.txt)"
-              >
-                {isExportingImageAdaptedGrok ? (
-                  <Spinner className="mr-1 size-3" />
-                ) : (
-                  <Download className="mr-1 size-3" />
-                )}
-                Exporter .txt
-              </Button>
-            </div>
-          </div>
-          <Textarea
-            value={grokImageAdaptedPreview}
-            readOnly
-            rows={10}
-            placeholder={
-              grokImageAdaptedLoading
-                ? "Adaptation du prompt Grok en cours…"
-                : "Clique sur « Adapter avec images » pour générer une version adaptée."
-            }
-            className="font-mono text-xs"
-          />
-          {grokImageAdaptedError ? (
-            <p className="text-[11px] text-destructive">{grokImageAdaptedError}</p>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">
-              Nouvelle version basée sur l&apos;image de scène + photos personnages
-              (comparaison sans toucher au prompt actuel).
-            </p>
-          )}
-        </div>
-        <div className="space-y-2 rounded-md border bg-muted/10 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium">Payload Gemini envoye (debug)</p>
-          </div>
-          <Textarea
-            value={geminiPayloadDebug}
-            readOnly
-            rows={10}
-            placeholder={
-              grokImageAdaptedLoading
-                ? "Construction du payload Gemini…"
-                : "Le payload Gemini apparaitra ici apres « Adapter avec images »."
-            }
-            className="font-mono text-xs"
-          />
-          <p className="text-[11px] text-muted-foreground">
-            Contient model, systemInstruction, config et chaque part envoyee
-            (texte complet + metadonnees image, sans dump base64).
           </p>
         </div>
 
@@ -1768,8 +1342,8 @@ Astuce : si l'image source contient déjà tout, écris juste ton intention (« 
         <p className="text-[10px] text-muted-foreground">
           {video.provider ? `Fournisseur : ${video.provider}` : 'Provider par défaut'}
         </p>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
@@ -1795,7 +1369,7 @@ function DurationPicker({
   disabled: boolean;
 }) {
   return (
-    <div className="flex items-center gap-1 rounded-md border bg-muted/20 p-0.5">
+    <div className="flex items-center gap-1 rounded-md border border-white/5 bg-black/40 p-1">
       {durations.map((d) => {
         const fits = estimatedSeconds <= d;
         return (
@@ -1810,11 +1384,11 @@ function DurationPicker({
                 : `${d}s — trop court pour ${estimatedSeconds}s de dialogue`
             }
             className={cn(
-              'relative rounded px-2 py-0.5 text-xs tabular-nums transition',
+              'relative rounded-md px-2.5 py-1 text-xs tabular-nums transition-all duration-300 font-medium',
               value === d
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-background',
-              disabled && 'opacity-50',
+                ? 'bg-primary/20 text-primary shadow-sm border border-primary/20'
+                : 'text-muted-foreground hover:bg-white/5 hover:text-foreground border border-transparent',
+              disabled && 'opacity-50 cursor-not-allowed',
             )}
           >
             {d}s

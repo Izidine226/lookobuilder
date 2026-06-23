@@ -49,41 +49,24 @@ export async function listProjects(): Promise<Project[]> {
     }
   >();
 
-  // Run per-project count queries without row payloads (head=true).
-  // This is slower than embedded counts but far more resilient to SQL timeouts.
-  for (const row of rows) {
-    const projectId = row.id as string;
+  const projectIds = rows.map((r) => r.id as string);
 
+  if (projectIds.length > 0) {
     const [episodesRes, scenesRes, charsRes, locsRes] = await Promise.all([
-      supabase
-        .from('episodes')
-        .select('id', { count: 'exact', head: true })
-        .eq('series_id', projectId),
-      supabase
-        .from('scenes')
-        .select('id', { count: 'exact', head: true })
-        .eq('series_id', projectId),
-      supabase
-        .from('characters')
-        .select('id', { count: 'exact', head: true })
-        .eq('series_id', projectId),
-      supabase
-        .from('locations')
-        .select('id', { count: 'exact', head: true })
-        .eq('series_id', projectId),
+      supabase.from('episodes').select('series_id').in('series_id', projectIds),
+      supabase.from('scenes').select('series_id').in('series_id', projectIds),
+      supabase.from('characters').select('series_id').in('series_id', projectIds),
+      supabase.from('locations').select('series_id').in('series_id', projectIds),
     ]);
 
-    if (episodesRes.error) throw new Error(episodesRes.error.message);
-    if (scenesRes.error) throw new Error(scenesRes.error.message);
-    if (charsRes.error) throw new Error(charsRes.error.message);
-    if (locsRes.error) throw new Error(locsRes.error.message);
+    for (const pid of projectIds) {
+      countByProjectId.set(pid, { episodes: 0, scenes: 0, characters: 0, locations: 0 });
+    }
 
-    countByProjectId.set(projectId, {
-      episodes: episodesRes.count ?? 0,
-      scenes: scenesRes.count ?? 0,
-      characters: charsRes.count ?? 0,
-      locations: locsRes.count ?? 0,
-    });
+    for (const ep of episodesRes.data || []) countByProjectId.get(ep.series_id)!.episodes++;
+    for (const sc of scenesRes.data || []) countByProjectId.get(sc.series_id)!.scenes++;
+    for (const ch of charsRes.data || []) countByProjectId.get(ch.series_id)!.characters++;
+    for (const lo of locsRes.data || []) countByProjectId.get(lo.series_id)!.locations++;
   }
 
   return rows.map((r) => {
@@ -116,6 +99,7 @@ export async function getProject(id: string): Promise<ProjectDetail | null> {
     .select('id, title, description, story, style, created_at, updated_at' as any)
     .eq('id', id)
     .maybeSingle();
+
   if (seriesErr) throw new Error(seriesErr.message);
   if (!series) return null;
 

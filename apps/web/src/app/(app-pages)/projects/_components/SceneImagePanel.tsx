@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import '../_components/scene-editor.css';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -16,6 +16,7 @@ import { EpisodeImageGalleryDialog } from './EpisodeImageGalleryDialog';
 import { extractLastFrameAsDataUrl } from './lib/extract-last-frame';
 import { FramePickerDialog } from './FramePickerDialog';
 import { ActionCostHint } from '../../_components/ActionCostHint';
+import { MediaLightbox } from './MediaLightbox';
 import { SceneImageEditDialog } from './SceneImageEditDialog';
 import { MentionTextarea, type MentionOption } from './MentionTextarea';
 import { resizeImageToDataUrl } from './lib/resize-image';
@@ -23,12 +24,21 @@ import { cn } from '@/lib/utils';
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  Download,
   Film,
   Image as ImageIcon,
   Images,
+  Loader2,
+  Maximize2,
+  MoreVertical,
+  Plus,
   RefreshCw,
   Rewind,
   Sparkles,
+  Trash2,
   Upload,
   Wand2,
 } from 'lucide-react';
@@ -108,6 +118,7 @@ export function SceneImagePanel({
   const [image, setImage] = useState(initialImage);
   const [count, setCount] = useState<number>(2);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [hint, setHint] = useState(initialImage.hint ?? '');
   const [isImporting, setIsImporting] = useState(false);
   const [isEnhancing, setIsEnhancing] = useState(false);
@@ -343,16 +354,19 @@ export function SceneImagePanel({
   };
 
   return (
-    <Card>
-      <CardHeader className="pb-3">
+    <div className="se-content-card flex flex-col h-full">
+      <div className="se-content-card-header pb-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <ImageIcon className="size-4 text-primary" /> {label.title}
-            </CardTitle>
-            <p className="text-[11px] text-muted-foreground">
-              {label.emptyHint}
-            </p>
+          <div className="flex items-center gap-2.5">
+            <span className={cn('se-icon-badge', frame === 'start' ? 'bg-blue-500/10 text-blue-500 border-blue-500/20' : 'bg-orange-500/10 text-orange-500 border-orange-500/20')}>
+              <ImageIcon className="size-3.5" />
+            </span>
+            <div>
+              <h3 className="text-sm font-semibold">{label.title}</h3>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {label.emptyHint}
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {frame === 'start' && previousVideoUrl && (
@@ -462,9 +476,9 @@ export function SceneImagePanel({
             </Button>
           </div>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="space-y-3">
+      <div className="se-content-card-body flex flex-col flex-1 space-y-4 p-4">
         {frame === 'end' && (
           <p className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-[11px] text-primary">
             💡 Si une image de <strong>départ</strong> est déjà sélectionnée
@@ -552,7 +566,7 @@ export function SceneImagePanel({
             value={hint}
             onChange={setHint}
             options={mentionOptions}
-            rows={3}
+            rows={5}
             placeholder={
               frame === 'start'
                 ? `Ex : "@Marie au premier plan, l'air triste", "lumière dorée du soir", "plan plus large", "couleurs désaturées"`
@@ -571,22 +585,22 @@ export function SceneImagePanel({
         {image.variants.length === 0 ? (
           <EmptyHint isGenerating={isGenerating} />
         ) : (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
             {image.variants.map((v) => {
               const selected = v.url === image.selectedUrl;
               return (
                 <button
                   key={v.url.slice(0, 64) + v.createdAt}
                   type="button"
-                  onClick={() => select(v.url)}
+                  onClick={() => setLightboxUrl(v.url)}
                   className={cn(
-                    'group relative aspect-[9/16] overflow-hidden rounded-md border-2 transition',
+                    'group relative aspect-[9/16] overflow-hidden rounded-lg transition-all duration-300 border-2',
                     selected
-                      ? 'border-primary ring-2 ring-primary/40'
-                      : 'border-transparent hover:border-muted-foreground/30',
+                      ? 'border-primary ring-4 ring-primary/20 shadow-[0_0_20px_rgba(var(--primary),0.3)] scale-[1.02]'
+                      : 'border-white/5 hover:border-primary/50 hover:shadow-[0_0_15px_rgba(var(--primary),0.2)] hover:-translate-y-0.5 opacity-80 hover:opacity-100 grayscale-[0.2] hover:grayscale-0',
                   )}
                   aria-pressed={selected}
-                  title={selected ? 'Variante sélectionnée' : 'Cliquer pour sélectionner'}
+                  title="Agrandir l'image"
                 >
                   <Image
                     src={v.url}
@@ -596,6 +610,9 @@ export function SceneImagePanel({
                     className="object-cover"
                     unoptimized
                   />
+                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                    <Maximize2 className="size-6 text-white drop-shadow-md" />
+                  </div>
                   {selected && (
                     <span className="absolute right-1 top-1 inline-flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground shadow">
                       <Check className="size-3" />
@@ -606,7 +623,7 @@ export function SceneImagePanel({
             })}
           </div>
         )}
-      </CardContent>
+      </div>
       {frame === 'start' && previousVideoUrl && (
         <FramePickerDialog
           videoUrl={previousVideoUrl}
@@ -648,7 +665,48 @@ export function SceneImagePanel({
           }));
         }}
       />
-    </Card>
+
+      <MediaLightbox
+        open={!!lightboxUrl}
+        onOpenChange={(open) => {
+          if (!open) setLightboxUrl(null);
+        }}
+        url={lightboxUrl}
+        title="Aperçu de l'image clé"
+        onDownload={() => {
+          if (!lightboxUrl) return;
+          const a = document.createElement('a');
+          a.href = lightboxUrl;
+          a.download = `scene-image-${frame}.png`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }}
+        actions={
+          lightboxUrl ? (
+            <Button
+              onClick={() => {
+                select(lightboxUrl);
+                setLightboxUrl(null);
+                toast.success('Image sélectionnée pour la scène');
+              }}
+              className={cn(
+                "rounded-full px-8 shadow-lg font-semibold",
+                image.selectedUrl === lightboxUrl ? "bg-green-600 hover:bg-green-700" : ""
+              )}
+            >
+              {image.selectedUrl === lightboxUrl ? (
+                <>
+                  <CheckCircle2 className="mr-2 size-4" /> Sélectionnée
+                </>
+              ) : (
+                'Sélectionner cette image'
+              )}
+            </Button>
+          ) : undefined
+        }
+      />
+    </div>
   );
 }
 

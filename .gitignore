@@ -1,42 +1,59 @@
+# Dépendances Node.js
+node_modules/
+
+# Environnement local et secrets
 .env.local
 .env.*.local
-# infra (gateway) runtime env — contains provider keys + master/webhook secrets
 infra/gateway/.env
-node_modules
-tsconfig.tsbuildinfo
-.turbo/
 supabase/.temp/project-ref
-.DS_Store
 
-# next.js
-.next
-/out
+# Next.js & Turbopack
+.next/
+/out/
+.turbo/
+*.tsbuildinfo
 
-# next-sitemap
-public/robots.txt
-public/sitemap.xmlgit commit -m "chore: stop tracking Turborepo cache (.turbo)"
-public/sitemap-*.xml
-
-# debug
+# Logs et debug
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-
-*.tsbuildinfo
-
-# playwright
-test-results/
-playwright/.auth/
-
-# video generation audit logs
-logs/video-generations/*.md
-logs/image-generations/*.md
 apps/web/logs/
 
-# turbo cache
-turbo/cache/0520620c475d4cb0-manifest.json
+# Outils système et IDE
+.DS_Store
+.claude/
+.cursor/
+.vscode/
 
-# Local working notes / Claude session artifacts
+# Playwright (Tests)
+test-results/
+playwright/.auth/
+playwright-report/
+
+# Dossiers et fichiers temporaires / scripts locaux
+tmp/
+output/
+grok-recovered/
+kling-recovered/
+
+# Fichiers textes et json générés localement (statistiques, scripts)
+grok-job-ids.txt
+grok-jobs.json
+grok-urls.txt
+grok-videos.json
+kling-urls.txt
+kling-videos.json
+rapport_stage_LOOKO_DEVADORY_brouillon.md
+CHOIX_TECHNIQUE_README.pdf
+STRATEGY_README.pdf
+
+# Fichiers divers non essentiels
 TASKS.md
-.claude/worktrees/
+logs/video-generations/*.md
+logs/image-generations/*.md
+
+# Next-Sitemap
+public/robots.txt
+public/sitemap.xml
+public/sitemap-*.xml

@@ -1,6 +1,6 @@
-import { getSceneEditView } from '@/data/user/scenes';
+import { getSceneDetails } from '@/data/user/scenes';
 import { notFound, redirect } from 'next/navigation';
-import { SimpleSceneEditor } from '../../../_components/SimpleSceneEditor';
+import { SceneEditorWrapper } from '../_components/SceneEditorWrapper';
 
 interface PageProps {
   params: Promise<{ id: string; sceneId: string }>;
@@ -12,12 +12,15 @@ interface PageProps {
  */
 export default async function SceneEditorPage({ params }: PageProps) {
   const { id: projectId, sceneId } = await params;
-  const view = await getSceneEditView(sceneId);
-  if (!view) notFound();
-
-  if (view.projectId !== projectId) {
-    redirect(`/projects/${view.projectId}/scenes/${sceneId}`);
+  const sceneDetails = await getSceneDetails(sceneId);
+  
+  if (!sceneDetails) {
+    notFound();
   }
 
-  return <SimpleSceneEditor view={view} />;
+  if (sceneDetails.projectId !== projectId) {
+    redirect(`/projects/${sceneDetails.projectId}/scenes/${sceneId}`);
+  }
+
+  return <SceneEditorWrapper sceneDetails={sceneDetails} />;
 }

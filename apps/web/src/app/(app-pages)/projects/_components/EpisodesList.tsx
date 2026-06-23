@@ -11,12 +11,9 @@ import {
 } from '@/data/user/projects';
 import {
   animateEpisodeAction,
-<<<<<<< HEAD
   appendSceneToEpisodeAction,
   deleteSceneAction,
-=======
   exportEpisodeGrokPromptsAction,
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
   generateEpisodeImagesAction,
 } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
@@ -296,7 +293,6 @@ function EpisodeCard({
     }
   };
 
-<<<<<<< HEAD
   const [isAddingScene, setIsAddingScene] = useState(false);
   const addScene = () => {
     if (isAddingScene) return;
@@ -321,8 +317,6 @@ function EpisodeCard({
     });
   };
 
-  const bulkBusy = isBulkGenerating || isBulkAnimating;
-=======
   const exportGrokPrompts = async () => {
     if (isExportingPrompts) return;
     setIsExportingPrompts(true);
@@ -367,7 +361,6 @@ function EpisodeCard({
   };
 
   const bulkBusy = isBulkGenerating || isBulkAnimating || isExportingPrompts;
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 
   return (
     <Card>

@@ -1,16 +1,16 @@
 'use client';
 
+import './scene-editor.css';
+
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
-import { Textarea } from '@/components/ui/textarea';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
 import {
   adaptSceneAction,
-  enrichSceneAction,
   generateDialogueAction,
-  sequenceSceneAction,
   updateSceneAction,
   type SceneEditView,
 } from '@/data/user/scenes';
@@ -19,19 +19,18 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Film,
+  Image as ImageIcon,
   Layers,
   ListOrdered,
   MessageCircle,
   Save,
-  Sparkles,
   Wand2,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { useMemo, useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
-import { actionPresets } from '../_domain/action-presets';
 import { compileSceneToOmni } from '../_domain/omni-compiler';
-import { shotPlanByTag } from '../_domain/shot-plan-presets';
 import {
   stylePresetById,
   type StylePreset,
@@ -43,18 +42,12 @@ import { OmniPromptPanel } from './OmniPromptPanel';
 import { SceneImagePanel } from './SceneImagePanel';
 import { SceneNavSidebar } from './SceneNavSidebar';
 import { SceneVideoPanel } from './SceneVideoPanel';
-import { ShotPlanPicker } from './ShotPlanPicker';
+
 
 interface SimpleSceneEditorProps {
   view: SceneEditView;
 }
 
-interface Beat {
-  action: string;
-  dialogue: string;
-  shotPlan: string; // tag id from shot-plan-presets
-  subjects: string[]; // character names from project cast
-}
 
 /**
  * Scene-as-unit editor.
@@ -75,7 +68,6 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   const [closingBeat, setClosingBeat] = useState<number>(
     view.scene.closingBeatSeconds,
   );
-  const [beats, setBeats] = useState<Beat[] | null>(null);
 
   const actionRef = useRef<HTMLTextAreaElement>(null);
   const dialogueRef = useRef<HTMLTextAreaElement>(null);
@@ -124,8 +116,6 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
   };
 
   const [isSaving, startSaving] = useTransition();
-  const [isEnriching, setIsEnriching] = useState(false);
-  const [isSequencing, setIsSequencing] = useState(false);
   const [isAdapting, setIsAdapting] = useState(false);
   const [isGeneratingDialogue, setIsGeneratingDialogue] = useState(false);
 
@@ -170,10 +160,6 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     dialogue !== view.scene.dialogue ||
     actionPlan !== view.scene.actionPlan;
 
-  // Auto-clear beats if the user edits action/dialogue post-sequence.
-  useEffect(() => {
-    setBeats(null);
-  }, [action, dialogue]);
 
   /**
    * Persist the editor's local state to the DB. Awaitable so callers can
@@ -259,34 +245,6 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     }
   };
 
-  const enrich = async () => {
-    if (!action.trim() && !dialogue.trim()) {
-      toast.error('Écris au moins quelque chose à enrichir.');
-      return;
-    }
-    setIsEnriching(true);
-    try {
-      const res = await enrichSceneAction({
-        sceneId: view.scene.id,
-        action,
-        dialogue,
-        styleId: view.projectStyle,
-      });
-      if (res?.serverError) {
-        toast.error(res.serverError);
-        return;
-      }
-      if (res?.data) {
-        setAction(res.data.action);
-        setDialogue(res.data.dialogue);
-        toast.success(`Enrichi au style « ${style.label} »`);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Échec');
-    } finally {
-      setIsEnriching(false);
-    }
-  };
 
   const [adaptPrompt, setAdaptPrompt] = useState('');
   const [adaptOpen, setAdaptOpen] = useState(false);
@@ -398,61 +356,14 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
     toast.success('Scène adaptée (action + dialogue + plan)');
   };
 
-  const sequence = async () => {
-    if (!action.trim() && !dialogue.trim()) {
-      toast.error('Rien à séquencer.');
-      return;
-    }
-    setIsSequencing(true);
-    try {
-      const res = await sequenceSceneAction({
-        action,
-        dialogue,
-        cast: view.characters.map((c) => c.name),
-      });
-      if (res?.serverError) {
-        toast.error(res.serverError);
-        return;
-      }
-      if (res?.data?.beats) {
-        setBeats(res.data.beats);
-        toast.success(`${res.data.beats.length} plan(s) découpés`);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Échec');
-    } finally {
-      setIsSequencing(false);
-    }
-  };
-
-  /**
-   * Apply the AI's shot list back into the editable fields.
-   * Action gets one tagged line per beat: "[GP] Marie regarde Paul."
-   * Dialogue gets the same chronological order, blank lines for silences.
-   * After this, the Omni compiler picks up the [TAG]s automatically.
-   */
-  const applyBeats = () => {
-    if (!beats || beats.length === 0) return;
-    const newAction = beats
-      .map((b) => `[${b.shotPlan}] ${b.action}`.trim())
-      .join('\n');
-    const newDialogue = beats
-      .map((b) => b.dialogue.trim())
-      .filter((line, i, all) => line.length > 0 || all[i + 1]?.length > 0)
-      .join('\n');
-    setAction(newAction);
-    setDialogue(newDialogue);
-    setBeats(null);
-    toast.success('Shot list appliquée à la scène');
-  };
 
   const appendActionPreset = (text: string) => {
     setAction((prev) => (prev.trim() ? `${prev.trim()}\n${text}` : text));
   };
 
   return (
-    <div className="mx-auto flex max-w-7xl gap-4 p-6">
-      {view.episodeScenes.length > 1 && (
+    <div className="se-page mx-auto flex max-w-7xl gap-4 p-6">
+      {view.episodeScenes.length > 0 && (
         <SceneNavSidebar
           projectId={view.projectId}
           episodeTitle={view.episodeTitle}
@@ -462,113 +373,129 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
       )}
       <div className="min-w-0 flex-1">
       {/* Header */}
-      <header className="mb-4 flex flex-wrap items-center gap-2">
-        <Link href={`/projects/${view.projectId}`}>
-          <Button variant="ghost" size="sm">
-            <ArrowLeft className="mr-1 size-4" /> Projet
-          </Button>
-        </Link>
-
-        {/* Prev / next scene navigation in the same episode. */}
-        {prevScene ? (
-          <Link
-            href={`/projects/${view.projectId}/scenes/${prevScene.id}`}
-            title={`Précédente : ${prevScene.title}`}
-          >
-            <Button variant="outline" size="sm">
-              <ChevronLeft className="mr-1 size-4" />
-              Précédente
-            </Button>
-          </Link>
-        ) : (
-          <Button variant="outline" size="sm" disabled>
-            <ChevronLeft className="mr-1 size-4" /> Précédente
-          </Button>
-        )}
-        {totalScenes > 1 && currentSceneIndex >= 0 && (
-          <span className="rounded bg-muted px-2 py-1 text-[11px] tabular-nums text-muted-foreground">
-            Scène {currentSceneIndex + 1}/{totalScenes}
-          </span>
-        )}
-        {nextScene ? (
-          <Link
-            href={`/projects/${view.projectId}/scenes/${nextScene.id}`}
-            title={`Suivante : ${nextScene.title}`}
-          >
-            <Button variant="outline" size="sm">
-              Suivante
-              <ChevronRight className="ml-1 size-4" />
-            </Button>
-          </Link>
-        ) : (
-          <Button variant="outline" size="sm" disabled>
-            Suivante <ChevronRight className="ml-1 size-4" />
-          </Button>
-        )}
-
-        <div className="min-w-0 flex-1">
-          <Input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Titre de la scène"
-            className="border-none bg-transparent text-lg font-semibold focus-visible:ring-0 focus-visible:ring-offset-0"
-          />
-          <p className="text-xs text-muted-foreground">
+      <header className="se-header mb-5">
+        {/* Breadcrumb row */}
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="se-breadcrumb">
+            <Link href={`/projects/${view.projectId}`} className="inline-flex items-center gap-1 rounded-md px-2 py-1 transition hover:bg-white/5">
+              <ArrowLeft className="size-3.5" />
+              <span>Projet</span>
+            </Link>
             {view.episodeTitle && (
-              <span>
-                {view.episodeTitle} · style{' '}
-                <span className="font-medium">{style.label}</span>
+              <>
+                <span className="se-breadcrumb-sep">/</span>
+                <span className="truncate max-w-[120px]">{view.episodeTitle}</span>
+                <span className="se-breadcrumb-sep">·</span>
+                <span className="se-scene-badge">
+                  <Film className="size-3" />
+                  {style.label}
+                </span>
+              </>
+            )}
+          </div>
+
+          {/* Save button — gradient + glow when dirty */}
+          <Button
+            onClick={save}
+            disabled={!dirty || isSaving}
+            className={cn('se-save-btn', dirty && !isSaving && 'se-dirty')}
+          >
+            {isSaving ? (
+              <Spinner className="mr-1.5 size-4" />
+            ) : (
+              <Save className="mr-1.5 size-4" />
+            )}
+            Enregistrer
+          </Button>
+        </div>
+
+        {/* Title + Navigation */}
+        <div className="flex items-center gap-3">
+          {/* Prev / next scene navigation */}
+          <div className="flex items-center gap-1.5">
+            {prevScene ? (
+              <Link
+                href={`/projects/${view.projectId}/scenes/${prevScene.id}`}
+                title={`Précédente : ${prevScene.title}`}
+              >
+                <Button variant="outline" size="icon" className="se-nav-btn size-8">
+                  <ChevronLeft className="size-4" />
+                </Button>
+              </Link>
+            ) : (
+              <Button variant="outline" size="icon" className="se-nav-btn size-8" disabled>
+                <ChevronLeft className="size-4" />
+              </Button>
+            )}
+            {totalScenes > 1 && currentSceneIndex >= 0 && (
+              <span className="se-scene-badge">
+                {currentSceneIndex + 1}/{totalScenes}
               </span>
             )}
-          </p>
+            {nextScene ? (
+              <Link
+                href={`/projects/${view.projectId}/scenes/${nextScene.id}`}
+                title={`Suivante : ${nextScene.title}`}
+              >
+                <Button variant="outline" size="icon" className="se-nav-btn size-8">
+                  <ChevronRight className="size-4" />
+                </Button>
+              </Link>
+            ) : (
+              <Button variant="outline" size="icon" className="se-nav-btn size-8" disabled>
+                <ChevronRight className="size-4" />
+              </Button>
+            )}
+          </div>
+
+          {/* Title */}
+          <div className="min-w-0 flex-1">
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Titre de la scène"
+              className="se-title-input"
+            />
+          </div>
         </div>
-        <Button onClick={save} disabled={!dirty || isSaving}>
-          {isSaving ? (
-            <Spinner className="mr-1 size-4" />
-          ) : (
-            <Save className="mr-1 size-4" />
-          )}
-          Enregistrer
-        </Button>
       </header>
 
       {/* Adapter trigger — placed before action / dialogue cards because it's
           the action that re-orchestrates everything below. The actual panel
           is rendered further down (just under the AI helpers row) so the
           page doesn't jump on toggle. */}
-      <div className="mt-2 flex items-center gap-2">
+      <div className="se-actions-row mt-3">
         <Button
           type="button"
-          variant={adaptOpen ? 'default' : 'outline'}
+          variant="outline"
           onClick={() => setAdaptOpen((v) => !v)}
-          disabled={isEnriching || isSequencing || isAdapting}
+          disabled={isAdapting}
+          className="se-adapt-trigger"
+          data-active={adaptOpen}
           title="Réécrit action + dialogue + plan caméra de façon cohérente, à partir d'une mise en situation et d'une instruction libre."
         >
           {isAdapting ? (
-            <Spinner className="mr-1 size-4" />
+            <Spinner className="mr-1.5 size-4" />
           ) : (
-            <Wand2 className="mr-1 size-4" />
+            <Wand2 className="se-wand-icon mr-1.5 size-4" />
           )}
           Adapter avec un prompt
           {(stagingFraming.length > 0 || stagingFirstSpeaker || adaptPrompt.trim()) && (
-            <span className="ml-1.5 rounded bg-primary-foreground/20 px-1 text-[10px]">
+            <span className="se-active-badge ml-2">
               actif
             </span>
           )}
         </Button>
       </div>
       {adaptOpen && (
-        <div className="rounded-md border bg-muted/10 p-3" data-adapt-panel>
-          {/* Mini-résumé de la scène précédente — info minimale : qui a
-              parlé en dernier. La vidéo peut diverger du script, donc on
-              n'infère pas qui doit cadrer / relancer ; c'est à l'utilisateur
-              de le préciser via la mise en situation ci-dessous. */}
+        <div className="se-adapt-panel mt-2" data-adapt-panel>
+          {/* Mini-résumé de la scène précédente */}
           {prevScene?.lastSpeaker && (
-            <div className="mb-3 rounded-md border border-primary/30 bg-primary/5 p-2 text-[11px]">
+            <div className="se-prev-scene-callout mb-4">
               <span className="text-muted-foreground">
                 Scène précédente — dernier à parler :{' '}
               </span>
-              <strong>@{prevScene.lastSpeaker}</strong>
+              <strong className="text-foreground">@{prevScene.lastSpeaker}</strong>
               {prevScene.lastLine && (
                 <span className="italic text-muted-foreground">
                   {' '}— « {prevScene.lastLine} »
@@ -583,16 +510,16 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
               the free-form prompt below. No @-typos: choices come from the
               project cast directly. */}
           {view.characters.length > 0 && (
-            <div className="rounded-md border bg-background/60 p-2">
-              <p className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                Mise en situation (optionnelle)
+            <div className="rounded-lg border border-white/5 bg-white/[0.02] p-3">
+              <p className="se-section-label mb-2">
+                Mise en situation
               </p>
-              <div className="flex flex-wrap gap-3">
-                <div className="flex flex-col gap-1">
-                  <span className="text-[11px] text-muted-foreground">
+              <div className="flex flex-wrap gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-medium text-muted-foreground">
                     Cadré(s) au démarrage
                   </span>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {view.characters.map((c) => {
                       const active = stagingFraming.includes(c.name);
                       return (
@@ -606,12 +533,8 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                                 : [...prev, c.name],
                             )
                           }
-                          className={cn(
-                            'rounded border px-2 py-0.5 text-[11px] transition',
-                            active
-                              ? 'border-primary bg-primary/15 text-primary'
-                              : 'border-border bg-background hover:bg-muted/30',
-                          )}
+                          className="se-chip"
+                          data-selected={active}
                         >
                           @{c.name}
                         </button>
@@ -619,20 +542,16 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                     })}
                   </div>
                 </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-[11px] text-muted-foreground">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-medium text-muted-foreground">
                     Premier à parler / réagir
                   </span>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
                       onClick={() => setStagingFirstSpeaker(null)}
-                      className={cn(
-                        'rounded border px-2 py-0.5 text-[11px] transition',
-                        stagingFirstSpeaker === null
-                          ? 'border-primary bg-primary/15 text-primary'
-                          : 'border-border bg-background hover:bg-muted/30',
-                      )}
+                      className="se-chip"
+                      data-selected={stagingFirstSpeaker === null}
                     >
                       —
                     </button>
@@ -645,12 +564,8 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                           onClick={() =>
                             setStagingFirstSpeaker(active ? null : c.name)
                           }
-                          className={cn(
-                            'rounded border px-2 py-0.5 text-[11px] transition',
-                            active
-                              ? 'border-primary bg-primary/15 text-primary'
-                              : 'border-border bg-background hover:bg-muted/30',
-                          )}
+                          className="se-chip"
+                          data-selected={active}
                         >
                           @{c.name}
                         </button>
@@ -688,7 +603,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                 : 'Ex : "rends @Marie plus hésitante", "raccourcis le dialogue à 5s", "commence par une question"…'
             }
             rows={3}
-            className="mt-1 text-sm"
+            className="se-textarea mt-1.5 text-sm"
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
@@ -696,9 +611,9 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
               }
             }}
           />
-          <div className="mt-2 flex items-center justify-end gap-2">
-            <span className="mr-auto text-[10px] text-muted-foreground">
-              ⌘/Ctrl + Entrée pour lancer
+          <div className="mt-3 flex items-center justify-end gap-2">
+            <span className="se-kbd mr-auto">
+              ⌘/Ctrl + Entrée
             </span>
             <Button
               type="button"
@@ -737,13 +652,14 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
           </div>
 
           {adaptProposal && (
-            <div className="mt-3 space-y-3 rounded-md border border-primary/30 bg-primary/5 p-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-primary">
+            <div className="se-proposal mt-4 space-y-3">
+              <div className="se-proposal-header">
+                <p className="se-proposal-title">
+                  <Wand2 className="size-3.5" />
                   Proposition de l'IA — relis et modifie avant d'appliquer
                 </p>
-                <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  pas encore appliquée
+                <span className="se-proposal-badge">
+                  brouillon
                 </span>
               </div>
 
@@ -759,7 +675,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                   }
                   options={mentionOptions}
                   rows={4}
-                  className="text-xs"
+                  className="se-textarea text-xs"
                 />
               </div>
 
@@ -775,7 +691,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                   }
                   options={mentionOptions}
                   rows={4}
-                  className="font-mono text-xs"
+                  className="se-textarea font-mono text-xs"
                 />
               </div>
 
@@ -791,7 +707,7 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
                   }
                   options={mentionOptions}
                   rows={3}
-                  className="text-xs"
+                  className="se-textarea text-xs"
                 />
               </div>
 
@@ -878,299 +794,188 @@ export function SimpleSceneEditor({ view }: SimpleSceneEditorProps) {
         </div>
       )}
 
-      <div className="mt-3 grid gap-4 md:grid-cols-[1fr_1fr_280px]">
-        {/* Action */}
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Layers className="size-4 text-primary" /> Action
-              </CardTitle>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Ce qui se passe à l'écran. Tape <code>@</code> pour mentionner
-              un perso ou un lieu.
-            </p>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <MentionTextarea
-              ref={actionRef}
-              value={action}
-              onChange={setAction}
-              options={mentionOptions}
-              onFocus={() => setActiveField('action')}
-              rows={10}
-              placeholder="@Marie entre dans le @Café du coin.
-Elle s'assoit face à @Paul.
-Paul lève les yeux de son livre."
-              className="font-mono text-sm"
-            />
-            <ShotPlanPicker
-              targetRef={actionRef}
-              value={action}
-              onChange={setAction}
-            />
-            <div className="flex flex-wrap gap-1">
-              {actionPresets.map((p) => {
-                const Icon = p.icon;
-                return (
-                  <Button
-                    key={p.id}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => appendActionPreset(p.prompt)}
-                    className="h-auto gap-1 px-2 py-1.5 text-[11px]"
-                    title={p.prompt}
-                  >
-                    <Icon className="size-3" />
-                    {p.label}
-                  </Button>
-                );
-              })}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Dialogue */}
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ListOrdered className="size-4 text-primary" /> Dialogue
-                </CardTitle>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Une réplique par ligne. Format :{' '}
-                  <code>Nom — réplique</code>.
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={generateDialogue}
-                disabled={
-                  isGeneratingDialogue || isEnriching || isSequencing
-                }
-                title="Générer le dialogue depuis l'action et le cast"
-              >
-                {isGeneratingDialogue ? (
-                  <Spinner className="mr-1 size-3.5" />
-                ) : (
-                  <MessageCircle className="mr-1 size-3.5" />
-                )}
-                Générer
-                <ActionCostHint feature="generate_dialogue" />
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <MentionTextarea
-              ref={dialogueRef}
-              value={dialogue}
-              onChange={setDialogue}
-              options={mentionOptions}
-              onFocus={() => setActiveField('dialogue')}
-              rows={14}
-              placeholder={'Marie — Tu es là ?\nPaul — Depuis 20 minutes.'}
-              className="font-mono text-sm"
-            />
-            <ShotPlanPicker
-              targetRef={dialogueRef}
-              value={dialogue}
-              onChange={setDialogue}
-            />
-          </CardContent>
-        </Card>
-
-        {/* Library — sticky right column */}
-        <LibraryPanel
-          projectId={view.projectId}
-          characters={view.characters}
-          locations={view.locations}
-          activeField={activeField}
-          onInsert={insertMentionFromLibrary}
-        />
-      </div>
-
-      {/* AI helpers */}
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={enrich}
-          disabled={isEnriching || isSequencing || isAdapting}
-        >
-          {isEnriching ? (
-            <Spinner className="mr-1 size-4" />
-          ) : (
-            <Sparkles className="mr-1 size-4" />
-          )}
-          Enrichir au style « {style.label} »
-          <ActionCostHint feature="enrich_scene" />
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={sequence}
-          disabled={isEnriching || isSequencing || isAdapting}
-        >
-          {isSequencing ? (
-            <Spinner className="mr-1 size-4" />
-          ) : (
-            <ListOrdered className="mr-1 size-4" />
-          )}
-          Mode réalisateur (découper en plans)
-          <ActionCostHint feature="sequence_scene" />
-        </Button>
-        {style.tagline && !adaptOpen && (
-          <span className="ml-auto text-[11px] text-muted-foreground">
-            {style.tagline}
-          </span>
-        )}
-      </div>
-
-      {/* Phase 1 — start + end keyframes side by side. Both feed Kling
-          (start_image / image_tail) so it interpolates between them. */}
-      <div className="mt-4 grid gap-3 lg:grid-cols-2">
-        <SceneImagePanel
-          sceneId={view.scene.id}
-          projectId={view.projectId}
-          frame="start"
-          initialImage={view.startImage}
-          missingReferences={detectMissingReferences(
-            action,
-            dialogue,
-            view.characters,
-            view.locations,
-          )}
-          previousVideoUrl={prevScene?.videoUrl ?? null}
-          previousVideoTrimEnd={prevScene?.videoTrimEnd ?? null}
-          mentionOptions={mentionOptions}
-          onBeforeGenerate={flushBeforeGenerate}
-        />
-        <SceneImagePanel
-          sceneId={view.scene.id}
-          projectId={view.projectId}
-          frame="end"
-          initialImage={view.endImage}
-          missingReferences={detectMissingReferences(
-            action,
-            dialogue,
-            view.characters,
-            view.locations,
-          )}
-          mentionOptions={mentionOptions}
-          onBeforeGenerate={flushBeforeGenerate}
-        />
-      </div>
-
-      {/* Phase 2 — animated video interpolating start → end via Kling. */}
-      <div className="mt-4">
-        <SceneVideoPanel
-          sceneId={view.scene.id}
-          projectId={view.projectId}
-          startImageUrl={view.startImage.selectedUrl}
-          endImageUrl={view.endImage.selectedUrl}
-          actionPlan={actionPlan}
-          onActionPlanChange={setActionPlan}
-          initialActionPlan={view.scene.actionPlan}
-          openingBeatSeconds={openingBeat}
-          onOpeningBeatChange={setOpeningBeat}
-          closingBeatSeconds={closingBeat}
-          onClosingBeatChange={setClosingBeat}
-          initialOpeningBeatSeconds={view.scene.openingBeatSeconds}
-          initialClosingBeatSeconds={view.scene.closingBeatSeconds}
-          initialVideo={view.video}
-          action={action}
-          dialogue={dialogue}
-          styleId={view.projectStyle}
-          mentionOptions={mentionOptions}
-          compiledAction={omni.compiled.action}
-          compiledActionPlan={omni.compiled.actionPlan}
-          previousSceneId={prevScene?.id ?? null}
-          initialVideoGenerations={view.videoGenerations}
-        />
-      </div>
-
-      {/* Live Omni-compatible prompt */}
-      <div className="mt-4">
-        <OmniPromptPanel result={omni} />
-      </div>
-
-      {/* Director-mode shot list */}
-      {beats && beats.length > 0 && (
-        <Card className="mt-4">
-          <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0 pb-3">
-            <div>
-              <CardTitle className="text-sm">
-                Shot list proposée par l'IA
-              </CardTitle>
-              <p className="text-xs text-muted-foreground">
-                {beats.length} plan(s) — l'IA a choisi le cadrage et les
-                personnages dans le cadre selon les conventions du cinéma.
-              </p>
-            </div>
-            <Button type="button" size="sm" onClick={applyBeats}>
-              Appliquer à la scène
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {beats.map((b, i) => {
-              const plan = shotPlanByTag(b.shotPlan);
-              const Icon = plan?.icon;
-              return (
-                <div
-                  key={`beat-${i}`}
-                  className="rounded-md border bg-muted/10 p-3 text-xs"
-                >
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-primary">
-                      Plan {i + 1}
-                    </span>
-                    {plan && (
-                      <span className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 text-[10px] font-medium">
-                        {Icon && <Icon className="size-3" />}
-                        <span className="font-mono opacity-60">{plan.tag}</span>
-                        {plan.label}
-                      </span>
-                    )}
-                    {b.subjects.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {b.subjects.map((s) => (
-                          <span
-                            key={`${i}-${s}`}
-                            className="rounded bg-muted px-1.5 py-0.5 text-[10px]"
-                          >
-                            @{s}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div>
-                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                        Action
-                      </p>
-                      <p>{b.action || '—'}</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                        Dialogue
-                      </p>
-                      <p className={cn(!b.dialogue && 'text-muted-foreground')}>
-                        {b.dialogue || '(silence)'}
-                      </p>
-                    </div>
+      <div className="mt-4 flex flex-col gap-8">
+        {/* Section Haut: Script (Action + Dialogue) */}
+        <div className="grid lg:grid-cols-2 gap-6 items-stretch">
+          <div className="se-content-card">
+            <div className="se-content-card-header">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="se-icon-badge se-icon-badge--action">
+                    <Layers className="size-3.5" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-semibold">Action</h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Ce qui se passe à l'écran
+                    </p>
                   </div>
                 </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      )}
+                <span className={cn('se-status-dot', action.trim() && 'se-status-dot--active')} title={action.trim() ? 'Contenu renseigné' : 'Vide'} />
+              </div>
+            </div>
+            <div className="se-content-card-body">
+              <MentionTextarea
+                ref={actionRef}
+                value={action}
+                onChange={setAction}
+                options={mentionOptions}
+                onFocus={() => setActiveField('action')}
+                rows={12}
+                placeholder="@Marie entre dans le @Café du coin.
+Elle s'assoit face à @Paul.
+Paul lève les yeux de son livre."
+                className="se-textarea font-mono text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="se-content-card flex-1">
+            <div className="se-content-card-header">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="se-icon-badge se-icon-badge--dialogue">
+                    <ListOrdered className="size-3.5" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-semibold">Dialogue</h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Une réplique par ligne · <code className="text-[10px]">Nom — réplique</code>
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={generateDialogue}
+                  disabled={isGeneratingDialogue}
+                  className="se-generate-btn"
+                  title="Générer le dialogue depuis l'action et le cast"
+                >
+                  {isGeneratingDialogue ? (
+                    <Spinner className="mr-1 size-3.5" />
+                  ) : (
+                    <MessageCircle className="mr-1 size-3.5" />
+                  )}
+                  Générer
+                  <ActionCostHint feature="generate_dialogue" />
+                </Button>
+              </div>
+            </div>
+            <div className="se-content-card-body flex-1">
+              <MentionTextarea
+                ref={dialogueRef}
+                value={dialogue}
+                onChange={setDialogue}
+                options={mentionOptions}
+                onFocus={() => setActiveField('dialogue')}
+                rows={12}
+                placeholder={'Marie — Tu es là ?\nPaul — Depuis 20 minutes.'}
+                className="se-textarea font-mono text-sm h-full"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Section Bas: Médias & Génération avec Onglets */}
+        <div className="w-full flex flex-col gap-6">
+          <Tabs defaultValue="images" className="w-full">
+            <TabsList className="grid w-full grid-cols-4 bg-black/40 border border-white/5 backdrop-blur-sm rounded-lg p-1">
+              <TabsTrigger value="images" className="text-xs rounded-md data-[state=active]:bg-primary/20 data-[state=active]:text-primary transition-all gap-2">
+                <ImageIcon className="size-3.5" /> <span className="hidden sm:inline">Images Clés</span>
+              </TabsTrigger>
+              <TabsTrigger value="video" className="text-xs rounded-md data-[state=active]:bg-primary/20 data-[state=active]:text-primary transition-all gap-2">
+                <Film className="size-3.5" /> <span className="hidden sm:inline">Vidéo</span>
+              </TabsTrigger>
+              <TabsTrigger value="library" className="text-xs rounded-md data-[state=active]:bg-primary/20 data-[state=active]:text-primary transition-all gap-2">
+                <Layers className="size-3.5" /> <span className="hidden sm:inline">Bibliothèque</span>
+              </TabsTrigger>
+              <TabsTrigger value="omni" className="text-xs rounded-md data-[state=active]:bg-primary/20 data-[state=active]:text-primary transition-all gap-2">
+                <Wand2 className="size-3.5" /> <span className="hidden sm:inline">Omni Prompt</span>
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="images" className="mt-4 focus-visible:outline-none">
+              <div className="flex flex-col gap-6">
+                <SceneImagePanel
+                  sceneId={view.scene.id}
+                  projectId={view.projectId}
+                  frame="start"
+                  initialImage={view.startImage}
+                  missingReferences={detectMissingReferences(
+                    action,
+                    dialogue,
+                    view.characters,
+                    view.locations,
+                  )}
+                  previousVideoUrl={prevScene?.videoUrl ?? null}
+                  previousVideoTrimEnd={prevScene?.videoTrimEnd ?? null}
+                  mentionOptions={mentionOptions}
+                  onBeforeGenerate={flushBeforeGenerate}
+                />
+                <SceneImagePanel
+                  sceneId={view.scene.id}
+                  projectId={view.projectId}
+                  frame="end"
+                  initialImage={view.endImage}
+                  missingReferences={detectMissingReferences(
+                    action,
+                    dialogue,
+                    view.characters,
+                    view.locations,
+                  )}
+                  mentionOptions={mentionOptions}
+                  onBeforeGenerate={flushBeforeGenerate}
+                />
+              </div>
+            </TabsContent>
+
+            <TabsContent value="video" className="mt-4 focus-visible:outline-none">
+              <SceneVideoPanel
+                sceneId={view.scene.id}
+                projectId={view.projectId}
+                startImageUrl={view.startImage.selectedUrl}
+                endImageUrl={view.endImage.selectedUrl}
+                actionPlan={actionPlan}
+                onActionPlanChange={setActionPlan}
+                initialActionPlan={view.scene.actionPlan}
+                openingBeatSeconds={openingBeat}
+                onOpeningBeatChange={setOpeningBeat}
+                closingBeatSeconds={closingBeat}
+                onClosingBeatChange={setClosingBeat}
+                initialOpeningBeatSeconds={view.scene.openingBeatSeconds}
+                initialClosingBeatSeconds={view.scene.closingBeatSeconds}
+                initialVideo={view.video}
+                action={action}
+                dialogue={dialogue}
+                styleId={view.projectStyle}
+                mentionOptions={mentionOptions}
+                compiledAction={omni.compiled.action}
+                compiledActionPlan={omni.compiled.actionPlan}
+                previousSceneId={prevScene?.id ?? null}
+                initialVideoGenerations={view.videoGenerations}
+              />
+            </TabsContent>
+
+            <TabsContent value="library" className="mt-4 focus-visible:outline-none">
+              <LibraryPanel
+                projectId={view.projectId}
+                characters={view.characters}
+                locations={view.locations}
+                activeField={activeField}
+                onInsert={insertMentionFromLibrary}
+              />
+            </TabsContent>
+
+            <TabsContent value="omni" className="mt-4 focus-visible:outline-none">
+              <OmniPromptPanel result={omni} />
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
+
+
       </div>
     </div>
   );

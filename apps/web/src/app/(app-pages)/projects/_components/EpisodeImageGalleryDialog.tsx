@@ -122,6 +122,7 @@ export function EpisodeImageGalleryDialog({
         filterEpisodeId:
           activeEpisodeId === null ? undefined : activeEpisodeId,
       });
+      if (!res) throw new Error('Aucune réponse du serveur');
       if (res.serverError) throw new Error(res.serverError);
       const data = res.data;
       if (!data) throw new Error('Chargement de la galerie échoué');
@@ -167,11 +168,13 @@ export function EpisodeImageGalleryDialog({
           targetSceneId,
           filter: variantFilter,
         });
+        if (!res) throw new Error('Aucune réponse du serveur');
         if (res.serverError) throw new Error(res.serverError);
-        if (!res.data) throw new Error('Chargement des variantes échoué');
+        const data = res.data;
+        if (!data) throw new Error('Chargement des variantes échoué');
         setVariantsByScene((prev) => {
           const next = new Map(prev);
-          next.set(targetSceneId, res.data!);
+          next.set(targetSceneId, data);
           return next;
         });
         variantsLoadedRef.current.add(targetSceneId);

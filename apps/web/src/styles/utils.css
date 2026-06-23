@@ -447,3 +447,601 @@ body {
   70% { box-shadow: 0 0 0 8px rgba(255, 45, 31, 0); }
   100% { box-shadow: 0 0 0 0 rgba(255, 45, 31, 0); }
 }
+
+/* ============================================================
+   MODERN HOMEPAGE — Premium effects & animations
+   ============================================================ */
+
+/* ---------- Hero Section ---------- */
+.looko-hero {
+  position: relative;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  overflow: hidden;
+  padding: 120px 24px 80px;
+}
+
+.looko-hero-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 20%, rgba(255, 45, 31, 0.08) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 40% at 80% 80%, rgba(255, 45, 31, 0.04) 0%, transparent 50%),
+    radial-gradient(ellipse 50% 50% at 20% 60%, rgba(255, 91, 78, 0.03) 0%, transparent 50%);
+  animation: hero-breathe 8s ease-in-out infinite;
+}
+
+@keyframes hero-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.7; transform: scale(1.05); }
+}
+
+/* Dot grid overlay */
+.looko-hero-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black 20%, transparent 70%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black 20%, transparent 70%);
+}
+
+.looko-hero-content {
+  position: relative;
+  z-index: 10;
+  max-width: 900px;
+}
+
+/* Giant hero title */
+.looko-hero-title {
+  font-family: var(--looko-display);
+  font-weight: 600;
+  font-size: clamp(60px, 12vw, 160px);
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  color: var(--looko-bone);
+  margin: 0;
+}
+.looko-hero-title .dot {
+  color: var(--looko-red);
+  text-shadow: 0 0 60px rgba(255, 45, 31, 0.5), 0 0 120px rgba(255, 45, 31, 0.2);
+}
+
+.looko-hero-subtitle {
+  font-family: var(--looko-mono);
+  font-size: clamp(13px, 1.6vw, 18px);
+  color: var(--looko-fg-2);
+  max-width: 560px;
+  margin: 28px auto 0;
+  line-height: 1.7;
+  letter-spacing: 0.01em;
+}
+
+.looko-hero-tagline {
+  font-family: var(--looko-display);
+  font-weight: 300;
+  font-size: clamp(18px, 2.5vw, 32px);
+  color: var(--looko-mute);
+  margin: 12px 0 0;
+  letter-spacing: -0.01em;
+}
+
+.looko-hero-cta {
+  display: flex;
+  gap: 14px;
+  margin-top: 40px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+/* Hero eyes signature (larger) */
+.looko-hero-eyes {
+  position: relative;
+  width: 280px;
+  aspect-ratio: 16 / 7;
+  margin: 0 auto 32px;
+}
+.looko-hero-eyes .looko-eye-row {
+  position: absolute;
+  inset: 0;
+}
+.looko-hero-eyes .looko-eye {
+  width: 22%;
+  filter: drop-shadow(0 0 40px rgba(255, 45, 31, 0.4));
+}
+
+/* ---------- Glassmorphism card ---------- */
+.glass-card {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    rgba(255, 255, 255, 0.01) 100%
+  );
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  transition:
+    border-color 380ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 380ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 380ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.glass-card:hover {
+  border-color: rgba(255, 45, 31, 0.25);
+  transform: translateY(-4px);
+  box-shadow:
+    0 8px 32px rgba(255, 45, 31, 0.08),
+    0 0 0 1px rgba(255, 45, 31, 0.1);
+}
+
+/* ---------- Shimmer button ---------- */
+.looko-btn-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.looko-btn-shimmer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.12) 50%,
+    transparent 100%
+  );
+  animation: shimmer 3s ease-in-out infinite;
+}
+@keyframes shimmer {
+  0% { left: -100%; }
+  100% { left: 200%; }
+}
+
+/* ---------- Glow pulse accent ---------- */
+.glow-red {
+  text-shadow:
+    0 0 20px rgba(255, 45, 31, 0.5),
+    0 0 40px rgba(255, 45, 31, 0.2);
+}
+.glow-red-box {
+  box-shadow:
+    0 0 20px rgba(255, 45, 31, 0.15),
+    0 0 60px rgba(255, 45, 31, 0.05);
+}
+
+/* ---------- Section modern layout ---------- */
+.looko-modern-section {
+  position: relative;
+  padding: 100px 24px;
+  max-width: var(--looko-max);
+  margin: 0 auto;
+}
+
+.looko-modern-section-header {
+  text-align: center;
+  margin-bottom: 64px;
+}
+
+.looko-section-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--looko-mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--looko-red);
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 45, 31, 0.3);
+  border-radius: 100px;
+  margin-bottom: 20px;
+  background: rgba(255, 45, 31, 0.05);
+}
+
+.looko-section-heading {
+  font-family: var(--looko-display);
+  font-weight: 500;
+  font-size: clamp(28px, 4vw, 52px);
+  letter-spacing: -0.025em;
+  color: var(--looko-bone);
+  margin: 0;
+  line-height: 1.1;
+}
+
+.looko-section-desc {
+  font-family: var(--looko-mono);
+  font-size: 14px;
+  color: var(--looko-mute);
+  max-width: 540px;
+  margin: 16px auto 0;
+  line-height: 1.7;
+}
+
+/* ---------- Pillars grid (modern) ---------- */
+.looko-pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.looko-pillar-card {
+  padding: 36px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.looko-pillar-num {
+  font-family: var(--looko-display);
+  font-size: 42px;
+  font-weight: 600;
+  color: rgba(255, 45, 31, 0.15);
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.looko-pillar-title {
+  font-family: var(--looko-display);
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--looko-bone);
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+
+.looko-pillar-body {
+  font-family: var(--looko-mono);
+  font-size: 12.5px;
+  color: var(--looko-fg-2);
+  line-height: 1.7;
+  margin: 0;
+}
+
+/* ---------- Niches grid (modern) ---------- */
+.looko-niches-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+
+.looko-niche-card {
+  position: relative;
+  padding: 40px 24px;
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.looko-niche-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 500ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  pointer-events: none;
+  border-radius: 4px;
+}
+
+.looko-niche-card:hover::before {
+  opacity: 1;
+}
+
+.looko-niche-card.archives::before {
+  background: radial-gradient(ellipse at bottom, rgba(217, 164, 65, 0.08) 0%, transparent 70%);
+}
+.looko-niche-card.dossiers::before {
+  background: radial-gradient(ellipse at bottom, rgba(224, 67, 142, 0.08) 0%, transparent 70%);
+}
+.looko-niche-card.confidences::before {
+  background: radial-gradient(ellipse at bottom, rgba(47, 180, 201, 0.08) 0%, transparent 70%);
+}
+.looko-niche-card.bureau::before {
+  background: radial-gradient(ellipse at bottom, rgba(255, 45, 31, 0.08) 0%, transparent 70%);
+}
+
+.looko-niche-code {
+  font-family: var(--looko-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--looko-mute);
+}
+.looko-niche-code b {
+  color: var(--looko-red);
+  font-weight: 500;
+}
+
+.looko-niche-name {
+  font-family: var(--looko-display);
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  margin: 0;
+  color: var(--looko-bone);
+}
+
+.looko-niche-desc {
+  font-family: var(--looko-mono);
+  font-size: 12px;
+  color: var(--looko-mute);
+  margin-top: 8px;
+}
+
+/* ---------- Stats section ---------- */
+.looko-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0;
+  border: 1px solid var(--looko-line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.looko-stat-item {
+  padding: 40px 24px;
+  text-align: center;
+  border-right: 1px solid var(--looko-line);
+  position: relative;
+}
+.looko-stat-item:last-child {
+  border-right: none;
+}
+
+.looko-stat-value {
+  font-family: var(--looko-display);
+  font-size: clamp(36px, 4vw, 56px);
+  font-weight: 600;
+  color: var(--looko-bone);
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.looko-stat-label {
+  font-family: var(--looko-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--looko-mute);
+  margin-top: 12px;
+}
+
+/* ---------- CTA section modern ---------- */
+.looko-cta-modern {
+  position: relative;
+  text-align: center;
+  padding: 120px 24px;
+  overflow: hidden;
+}
+
+.looko-cta-modern::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 50% at 50% 100%, rgba(255, 45, 31, 0.06) 0%, transparent 70%);
+  pointer-events: none;
+}
+
+.looko-cta-title {
+  font-family: var(--looko-display);
+  font-weight: 500;
+  font-size: clamp(32px, 5vw, 64px);
+  letter-spacing: -0.03em;
+  color: var(--looko-bone);
+  margin: 0;
+  line-height: 1.1;
+}
+
+/* ---------- Divider line with glow ---------- */
+.looko-divider {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--looko-line) 20%,
+    var(--looko-red) 50%,
+    var(--looko-line) 80%,
+    transparent 100%
+  );
+  opacity: 0.5;
+  max-width: var(--looko-max);
+  margin: 0 auto;
+}
+
+/* ---------- Footer modern ---------- */
+.looko-footer {
+  border-top: 1px solid var(--looko-line);
+  padding: 64px 24px 32px;
+  max-width: var(--looko-max);
+  margin: 0 auto;
+}
+
+.looko-footer-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: 48px;
+  margin-bottom: 48px;
+}
+
+.looko-footer-brand {
+  font-family: var(--looko-display);
+  font-weight: 700;
+  font-size: 20px;
+  color: var(--looko-bone);
+  letter-spacing: -0.02em;
+  text-decoration: none;
+  display: inline-block;
+  margin-bottom: 16px;
+}
+
+.looko-footer-desc {
+  font-family: var(--looko-mono);
+  font-size: 12px;
+  color: var(--looko-mute);
+  line-height: 1.7;
+  max-width: 320px;
+}
+
+.looko-footer-heading {
+  font-family: var(--looko-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--looko-fg-2);
+  margin-bottom: 20px;
+}
+
+.looko-footer-link {
+  display: block;
+  font-family: var(--looko-mono);
+  font-size: 12px;
+  color: var(--looko-mute);
+  text-decoration: none;
+  padding: 4px 0;
+  transition: color 200ms;
+}
+.looko-footer-link:hover {
+  color: var(--looko-bone);
+}
+
+.looko-footer-bottom {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 24px;
+  border-top: 1px solid var(--looko-line);
+  font-family: var(--looko-mono);
+  font-size: 11px;
+  color: var(--looko-mute);
+}
+
+.looko-footer-socials {
+  display: flex;
+  gap: 16px;
+}
+
+.looko-footer-socials a {
+  color: var(--looko-mute);
+  transition: color 200ms;
+  display: flex;
+  align-items: center;
+}
+.looko-footer-socials a:hover {
+  color: var(--looko-red);
+}
+
+/* ---------- Floating particles ---------- */
+.looko-particles {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.looko-particle {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  background: var(--looko-red);
+  border-radius: 50%;
+  opacity: 0;
+  animation-name: looko-float;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+@keyframes looko-float {
+  0% { transform: translateY(0) translateX(0); opacity: 0; }
+  20% { opacity: 0.6; }
+  80% { opacity: 0.6; }
+  100% { transform: translateY(-120px) translateX(20px); opacity: 0; }
+}
+
+/* ============================================================
+   RESPONSIVE — Mobile-first breakpoints
+   ============================================================ */
+
+@media (max-width: 1024px) {
+  .looko-pillars-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .looko-niches-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .looko-stats-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .looko-stat-item:nth-child(2) {
+    border-right: none;
+  }
+  .looko-stat-item:nth-child(1),
+  .looko-stat-item:nth-child(2) {
+    border-bottom: 1px solid var(--looko-line);
+  }
+  .looko-footer-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 32px;
+  }
+  .looko-hero-title {
+    font-size: clamp(48px, 10vw, 120px);
+  }
+}
+
+@media (max-width: 640px) {
+  .looko-hero {
+    padding: 100px 16px 60px;
+    min-height: 90vh;
+  }
+  .looko-pillars-grid {
+    grid-template-columns: 1fr;
+  }
+  .looko-niches-grid {
+    grid-template-columns: 1fr;
+  }
+  .looko-stats-grid {
+    grid-template-columns: 1fr;
+  }
+  .looko-stat-item {
+    border-right: none;
+    border-bottom: 1px solid var(--looko-line);
+  }
+  .looko-stat-item:last-child {
+    border-bottom: none;
+  }
+  .looko-footer-grid {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .looko-footer-bottom {
+    flex-direction: column;
+    gap: 16px;
+    text-align: center;
+  }
+  .looko-hero-cta {
+    flex-direction: column;
+    align-items: center;
+  }
+  .looko-hero-eyes {
+    width: 200px;
+  }
+  .looko-modern-section {
+    padding: 60px 16px;
+  }
+  .looko-cta-modern {
+    padding: 80px 16px;
+  }
+  .looko-modern-section-header {
+    margin-bottom: 40px;
+  }
+}

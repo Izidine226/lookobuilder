@@ -54,6 +54,21 @@ export function SceneNavSidebar({
   const [pendingId, startTransition] = useTransition();
   const [movingId, setMovingId] = useState<string | null>(null);
 
+  // Pagination / Windowing
+  const activeIndex = scenes.findIndex((s) => s.id === activeSceneId);
+  const [expandUp, setExpandUp] = useState(0);
+  const [expandDown, setExpandDown] = useState(0);
+
+  const baseStart = Math.max(0, activeIndex - 10);
+  const baseEnd = Math.min(scenes.length, activeIndex + 10);
+
+  const startIdx = Math.max(0, baseStart - expandUp);
+  const endIdx = Math.min(scenes.length, baseEnd + expandDown);
+
+  const visibleScenes = scenes.slice(startIdx, endIdx);
+  const hasMoreTop = startIdx > 0;
+  const hasMoreBottom = endIdx < scenes.length;
+
   const move = (sceneId: string, direction: 'up' | 'down') => {
     setMovingId(sceneId);
     startTransition(async () => {
@@ -129,7 +144,7 @@ export function SceneNavSidebar({
   return (
     <aside
       className={cn(
-        'sticky top-4 hidden self-start rounded-md border bg-muted/10 transition-[width] md:block',
+        'sticky top-4 block self-start rounded-md border bg-muted/10 transition-[width]',
         collapsed ? 'w-[52px]' : 'w-[220px]',
       )}
     >
@@ -160,7 +175,22 @@ export function SceneNavSidebar({
       </div>
 
       <ul className={cn('space-y-1', collapsed ? 'p-1' : 'p-1.5')}>
-        {scenes.map((s, idx) => {
+        {hasMoreTop && !collapsed && (
+          <li>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full h-7 text-[10px] text-muted-foreground"
+              onClick={() => setExpandUp((v) => v + 20)}
+            >
+              <ArrowUp className="size-3 mr-1" />
+              Voir les {startIdx} scènes précédentes
+            </Button>
+          </li>
+        )}
+        {visibleScenes.map((s, visibleIdx) => {
+          const idx = startIdx + visibleIdx;
           const active = s.id === activeSceneId;
           const isFirst = idx === 0;
           const isLast = idx === scenes.length - 1;
@@ -177,6 +207,7 @@ export function SceneNavSidebar({
                     : 'border-transparent hover:border-muted-foreground/30 hover:bg-muted/30',
                 )}
                 title={`Scène ${s.order} — ${s.title}`}
+                prefetch={true}
               >
                 {/* Compact 9:16 thumbnail. Small enough that 8+ tiles
                     fit on a typical laptop without scrolling. */}
@@ -193,7 +224,6 @@ export function SceneNavSidebar({
                       fill
                       sizes="48px"
                       className="object-cover"
-                      unoptimized
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-muted-foreground">
@@ -309,7 +339,7 @@ export function SceneNavSidebar({
                   affordance for "ajouter une scène ici". */}
               {!collapsed && (
                 <InsertHandle
-                  pending={insertingAfterId === s.id && pendingId !== 0}
+                  pending={insertingAfterId === s.id && pendingId}
                   disabled={Boolean(insertingAfterId)}
                   onClick={() => insertAfter(s.id)}
                 />
@@ -317,6 +347,20 @@ export function SceneNavSidebar({
             </li>
           );
         })}
+        {hasMoreBottom && !collapsed && (
+          <li>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full h-7 text-[10px] text-muted-foreground"
+              onClick={() => setExpandDown((v) => v + 20)}
+            >
+              <ArrowDown className="size-3 mr-1" />
+              Voir les {scenes.length - endIdx} scènes suivantes
+            </Button>
+          </li>
+        )}
       </ul>
     </aside>
   );

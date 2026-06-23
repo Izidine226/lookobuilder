@@ -10,7 +10,6 @@
  * - updateProjectStyleAction : project-level style picker.
  */
 
-<<<<<<< HEAD
 import { authActionClient } from "@/lib/safe-action";
 import {
   holdCredits,
@@ -29,6 +28,7 @@ import { recordUsage } from "@/lib/inngest/usage-tracker";
 import { logger, newTraceId } from "@/lib/logging/logger";
 import { createSupabaseClient } from "@/supabase-clients/server";
 import { revalidatePath } from "next/cache";
+import { cache } from "react";
 import { z } from "zod";
 import {
   getImageEditor,
@@ -52,12 +52,6 @@ import {
   callGatewayChatForUser,
   generateJsonForUser,
 } from "@/lib/credits/gateway-text";
-=======
-import type { EditImageReference } from "@/app/(app-pages)/projects/_domain/image-editor";
-import { compileSceneToOmni } from "@/app/(app-pages)/projects/_domain/omni-compiler";
-import type { PromptEnhancer } from "@/app/(app-pages)/projects/_domain/prompt-enhancer";
-import { GeminiPromptEnhancer } from "@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer";
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 import { NanoBananaSceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/nano-banana-scene-generator";
 import { OpenAISceneImageGenerator } from "@/app/(app-pages)/projects/_domain/providers/openai-scene-generator";
 import type {
@@ -65,29 +59,14 @@ import type {
   SceneKeyframeReference,
 } from "@/app/(app-pages)/projects/_domain/scene-image-generator";
 import { stylePresetById } from "@/app/(app-pages)/projects/_domain/style-presets";
-<<<<<<< HEAD
 import { denormalizeOmniForVideo } from "@/app/(app-pages)/projects/_domain/reposition-compiler";
-=======
-import { translateToEnglish } from "@/app/(app-pages)/projects/_domain/translate-to-english";
-import {
-  getImageEditor,
-  getVideoProvider,
-  type ImageEditorId,
-  imageEditors,
-  listConfiguredImageEditors,
-  type VideoProviderId,
-  videoProviders,
-} from "@/app/(app-pages)/storyboards/_domain/ai-registry";
-import { buildGrokPayloadPreview } from "@/app/(app-pages)/storyboards/_domain/providers/grok-imagine-video-generator";
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 import { logVideoGeneration } from "@/app/(app-pages)/storyboards/_domain/video-generation-logger";
-import { authActionClient } from "@/lib/safe-action";
-import { createSupabaseClient } from "@/supabase-clients/server";
 import { GoogleGenAI, Type } from "@google/genai";
+import type { PromptEnhancer } from "@/app/(app-pages)/projects/_domain/prompt-enhancer";
+import { GeminiPromptEnhancer } from "@/app/(app-pages)/projects/_domain/providers/gemini-prompt-enhancer";
+import { buildGrokPayloadPreview } from "@/app/(app-pages)/storyboards/_domain/providers/grok-imagine-video-generator";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { revalidatePath } from "next/cache";
-import { z } from "zod";
 
 const MODEL = "gemini-2.5-flash";
 /** Heavier model reserved for tasks where Flash is too lazy to follow
@@ -605,6 +584,7 @@ export async function getSceneEditView(
     .maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) return null;
+  
   // biome-ignore lint/suspicious/noExplicitAny: untyped row
   const row = data as any;
 
@@ -2066,104 +2046,12 @@ export const generateSceneImagesAction = authActionClient
       );
     }
 
-<<<<<<< HEAD
-=======
-    // 4. Build the reference list. Only characters/locations actually
-    //    mentioned in the scene get their photos attached, in order of
-    //    first appearance, to keep the multimodal payload focused.
-    //    Includes action_plan so a character introduced only in the
-    //    camera plan still gets its photo through to the generator.
-    const haystack = `${scene.action ?? ""}\n${scene.action_plan ?? ""}\n${
-      scene.dialogue ?? ""
-    }`.toLowerCase();
-    const usedRefs: SceneKeyframeReference[] = [];
-
-    // biome-ignore lint/suspicious/noExplicitAny: untyped rows
-    const locations = ((locsRes.data ?? []) as any[]).filter(
-      (l) => l.image_url && haystack.includes(l.name.toLowerCase())
-    );
-    for (const l of locations) {
-      usedRefs.push({
-        label: l.name,
-        description: l.description ?? "",
-        imageUrl: l.image_url,
-        kind: "location",
-      });
-    }
-
-    const charsByOrder = [...characters]
-      .filter((c) => c.imageUrl && haystack.includes(c.name.toLowerCase()))
-      .sort((a, b) => {
-        const ia = haystack.indexOf(a.name.toLowerCase());
-        const ib = haystack.indexOf(b.name.toLowerCase());
-        return ia - ib;
-      });
-    for (const c of charsByOrder) {
-      if (!c.imageUrl) continue;
-      usedRefs.push({
-        label: c.name,
-        description: c.description,
-        imageUrl: c.imageUrl,
-        kind: "character",
-      });
-    }
-
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
     // 4b. Continuity anchor: when generating the END frame and a start
     //     frame has already been validated, attach it as a 'continuity' ref
     //     so Nano Banana renders a LATER moment of the same shot instead of
     //     inventing a disconnected closing image (test report §1).
     const startImageForContinuity: string | null =
-<<<<<<< HEAD
       parsedInput.frame === "end" ? (scene.start_image_url ?? null) : null;
-=======
-      parsedInput.frame === "end" ? scene.start_image_url ?? null : null;
-    if (startImageForContinuity) {
-      // Push at the FRONT so the continuity image is "Image 1" in the
-      // legend — the model gives the first reference the most weight, and
-      // we want the spatial anchor to dominate over identity refs.
-      usedRefs.unshift({
-        label: "Image de départ — continuité spatiale",
-        description:
-          "Frame validée du début de ce même plan. Mêmes personnages / décor / lumière / cadrage.",
-        imageUrl: startImageForContinuity,
-        kind: "continuity",
-      });
-    }
-
-    // 4c. Hard cap on the number of reference images. Beyond ~4 refs Nano
-    //     Banana Pro starts losing identity / setting consistency (test
-    //     report §4 — "perte de contexte à partir de la scène 5"). We
-    //     prioritize: continuity > characters by order of appearance >
-    //     locations. Anything beyond MAX_REFS gets dropped, with a warning
-    //     in the logs so we can tune.
-    //     Priority: continuity > locations > characters by order of appearance.
-    const MAX_REFS = 4;
-    if (usedRefs.length > MAX_REFS) {
-      const dropped = usedRefs
-        .slice(MAX_REFS)
-        .map((r) => `${r.kind}:${r.label}`)
-        .join(", ");
-      console.warn(
-        `[SceneImage] reference cap reached — keeping first ${MAX_REFS}, dropping: ${dropped}`
-      );
-    }
-    const cappedRefs = usedRefs.slice(0, MAX_REFS);
-
-    // Lightweight payload audit so we can spot oversize / malformed inputs
-    // when the SDK throws "fetch failed".
-    console.log("[SceneImage] generating", {
-      sceneId: parsedInput.sceneId,
-      count: parsedInput.count,
-      promptChars: omni.prompt.length,
-      refs: cappedRefs.map((r) => ({
-        kind: r.kind,
-        label: r.label,
-        urlPrefix: r.imageUrl.slice(0, 30),
-        urlLength: r.imageUrl.length,
-      })),
-    });
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 
     // 5. Mark frame as generating BEFORE the call so the UI can poll/show.
     await updateSceneImage(supabase, parsedInput.sceneId, {
@@ -2329,24 +2217,8 @@ export const generateSceneImagesAction = authActionClient
             prompt: rendered.prompt,
             references: cappedRefs,
             aspectRatio: "9:16",
-<<<<<<< HEAD
           }),
         ),
-=======
-            hint: hintEn,
-            auditContext: {
-              sceneId: parsedInput.sceneId,
-              operation: "phase1-generate",
-              frame: parsedInput.frame,
-              variantIndex,
-              omniPromptFr: omni.prompt,
-              omniPromptEn,
-              hintFr: hintWithFrame,
-              hintEn,
-            },
-          })
-        )
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Erreur inconnue";
@@ -2533,12 +2405,8 @@ async function generateSceneImagesCore(
   supabase: Awaited<ReturnType<typeof createSupabaseClient>>,
   sceneId: string,
   count: number,
-<<<<<<< HEAD
   frame: SceneFrame,
   userId?: string | null,
-=======
-  frame: SceneFrame
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 ): Promise<{ sceneId: string; variants: SceneImageVariant[] } | null> {
   const cols = FRAME_COLS[frame];
   const { data: row, error } = await supabase
@@ -2814,12 +2682,8 @@ export const generateEpisodeImagesAction = authActionClient
                 supabase,
                 next.id,
                 parsedInput.count,
-<<<<<<< HEAD
                 "start",
                 ctx.userId,
-=======
-                "start"
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
               );
             }
             if (needEnd) {
@@ -2827,12 +2691,8 @@ export const generateEpisodeImagesAction = authActionClient
                 supabase,
                 next.id,
                 parsedInput.count,
-<<<<<<< HEAD
                 "end",
                 ctx.userId,
-=======
-                "end"
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
               );
             }
             generated.push(next.id);
@@ -3795,40 +3655,9 @@ export const selectSceneImageAction = authActionClient
  * Called AFTER translation, since translators round-trip <<<...>>> tokens
  * unchanged so the indices still match the slot map.
  */
-<<<<<<< HEAD
 // `denormalizeOmniForVideo` lives in _domain/reposition-compiler.ts so
 // both the productive animate action and the export pipeline can share
 // it without dragging the data layer into the helper.
-=======
-function denormalizeOmniForVideo(
-  prompt: string,
-  slots: Array<{
-    tag: string;
-    kind: "element" | "image" | "voice";
-    index: number;
-    refId: string;
-    label: string;
-  }>
-): string {
-  // Build replacement map: element_N + image_N → character name. Use the
-  // 'element' slot label for both since the 'image' label is suffixed with
-  // "(réf. visuelle)" which we don't want in a video prompt.
-  const tagToName = new Map<string, string>();
-  const nameByIndex = new Map<number, string>();
-  for (const s of slots) {
-    if (s.kind === "element") {
-      tagToName.set(s.tag, s.label);
-      nameByIndex.set(s.index, s.label);
-    }
-  }
-  // image_N maps back to the same character via index.
-  for (const s of slots) {
-    if (s.kind === "image") {
-      const name = nameByIndex.get(s.index);
-      if (name) tagToName.set(s.tag, name);
-    }
-  }
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 
 
 /**
@@ -4070,11 +3899,7 @@ export const animateSceneAction = authActionClient
       .map((c) => c.visualDescriptor as string);
 
     const [omniPromptForVideo, dialogueEn] = await Promise.all([
-<<<<<<< HEAD
       translateToEnglish(ctx.userId, omniPromptForVideoFr).catch((e) => {
-=======
-      translateToEnglish(translator, visualPromptFr).catch((e) => {
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
         console.warn("Translation failed for omni prompt:", e);
         return visualPromptFr;
       }),
@@ -4929,6 +4754,7 @@ interface AdaptGrokPromptWithImagesResult {
 }
 
 async function buildGrokPromptPreviewSource(
+  userId: string,
   parsedInput: GrokPromptPreviewInput,
   opts: { withoutApi?: boolean } = {}
 ): Promise<GrokPromptPreviewSource> {
@@ -4980,19 +4806,16 @@ async function buildGrokPromptPreviewSource(
 
   let omniPromptForVideo = visualPromptFr;
   if (!opts.withoutApi) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY manquant.");
-    const translator = new GoogleGenAI({ apiKey });
     const descriptorsToTranslate = characters
       .filter((c) => c.visualDescriptor)
       .map((c) => c.visualDescriptor as string);
-    omniPromptForVideo = await translateToEnglish(translator, visualPromptFr);
+    omniPromptForVideo = await translateToEnglish(userId, visualPromptFr);
 
     const translationCache = new Map<string, string>();
     const translatedDescriptors = await Promise.all(
       descriptorsToTranslate.map(async (d) => {
         if (translationCache.has(d)) return translationCache.get(d)!;
-        const t = await translateToEnglish(translator, d);
+        const t = await translateToEnglish(userId, d);
         translationCache.set(d, t);
         return t;
       })
@@ -5177,7 +5000,7 @@ async function adaptGrokPromptWithImages(
     properties: {
       adaptedPrompt: { type: Type.STRING },
     },
-  };
+  } as const;
   const config = {
     systemInstruction,
     temperature: 0.2,
@@ -5240,8 +5063,8 @@ async function adaptGrokPromptWithImages(
  */
 export const exportSceneGrokPromptPreviewAction = authActionClient
   .schema(grokPromptPreviewInputSchema)
-  .action(async ({ parsedInput }) => {
-    const source = await buildGrokPromptPreviewSource(parsedInput);
+  .action(async ({ parsedInput, ctx }) => {
+    const source = await buildGrokPromptPreviewSource(ctx.userId, parsedInput);
     const model = process.env.GROK_IMAGINE_MODEL ?? "grok-imagine-video";
     const preview = buildGrokPayloadPreview({
       model,
@@ -5261,8 +5084,8 @@ export const exportSceneGrokPromptPreviewAction = authActionClient
 
 export const exportSceneGrokPromptImageAdaptedPreviewAction = authActionClient
   .schema(grokPromptPreviewInputSchema)
-  .action(async ({ parsedInput }) => {
-    const source = await buildGrokPromptPreviewSource(parsedInput);
+  .action(async ({ parsedInput, ctx }) => {
+    const source = await buildGrokPromptPreviewSource(ctx.userId, parsedInput);
     const adapted = await adaptGrokPromptWithImages(source);
     const model = process.env.GROK_IMAGINE_MODEL ?? "grok-imagine-video";
     const preview = buildGrokPayloadPreview({
@@ -5286,8 +5109,8 @@ export const exportSceneGrokPromptImageAdaptedPreviewAction = authActionClient
 
 export const exportSceneGrokImageAdaptationInputDraftAction = authActionClient
   .schema(grokPromptPreviewInputSchema)
-  .action(async ({ parsedInput }) => {
-    const source = await buildGrokPromptPreviewSource(parsedInput, {
+  .action(async ({ parsedInput, ctx }) => {
+    const source = await buildGrokPromptPreviewSource(ctx.userId, parsedInput, {
       withoutApi: true,
     });
     const systemInstruction = buildGrokImageAdaptSystemInstruction();
@@ -5388,29 +5211,11 @@ export const pollSceneVideoAction = authActionClient
       video_error: result.error ?? null,
     });
 
-<<<<<<< HEAD
     // NOTE: the catalog entry in `scene_video_generations` is owned by
     // the Inngest worker (`generate-scene-video.ts`), which inserts a
     // row once the provider returns ready. Doing it here too would
     // double-insert on the race where the UI polls just before the
     // worker finishes.
-=======
-    if (result.status === "ready" && result.videoUrl) {
-      const durRaw = r.video_duration_seconds;
-      const dur =
-        durRaw === null || durRaw === undefined ? null : Number(durRaw);
-      await recordSceneVideoGeneration(supabase, {
-        sceneId: parsedInput.sceneId,
-        seriesId: r.series_id as string,
-        videoUrl: result.videoUrl,
-        videoProvider: r.video_provider ?? null,
-        videoJobId: r.video_job_id ?? null,
-        durationSeconds: Number.isFinite(dur as number)
-          ? (dur as number)
-          : null,
-      });
-    }
->>>>>>> 7db9430 (Améliore le pipeline de génération de scènes : export scene)
 
     return result;
   });
@@ -5752,4 +5557,162 @@ function buildDirectorSystemInstruction(cast: string[]): string {
     "",
     "Vise 4 à 10 beats selon la densité de la scène. Réponds UNIQUEMENT avec le JSON.",
   ].join("\n");
+}
+
+// --- NEW SCENE ROUTING REFACTOR ---
+
+const getProjectAssetsCached = cache(async (projectId: string) => {
+  const supabase = await createSupabaseClient();
+  const [charsRes, locsRes] = await Promise.all([
+    supabase.from('characters').select('id, name, description, image_url, kling_element_id, visual_descriptor').eq('series_id', projectId).order('created_at', { ascending: true }).limit(50),
+    supabase.from('locations').select('id, name, description, image_url, kling_element_id, visual_descriptor').eq('series_id', projectId).order('created_at', { ascending: true }).limit(50),
+  ]);
+  
+  const characters = (charsRes.data || []).map((c: any) => ({ id: c.id, name: c.name, description: c.description || '', imageUrl: c.image_url || null, visualDescriptor: c.visual_descriptor || null, klingElementId: c.kling_element_id ? String(c.kling_element_id) : null }));
+  const locations = (locsRes.data || []).map((l: any) => ({ id: l.id, name: l.name, description: l.description || '', imageUrl: l.image_url || null, visualDescriptor: l.visual_descriptor || null, klingElementId: l.kling_element_id ? String(l.kling_element_id) : null }));
+
+  if (charsRes.error) throw new Error(charsRes.error.message);
+  if (locsRes.error) throw new Error(locsRes.error.message);
+
+  return { characters, locations, scenesByEpisode: {} };
+});
+
+export async function getProjectAssets(projectId: string) {
+  return getProjectAssetsCached(projectId);
+}
+
+const getSceneDetailsCached = cache(async (sceneId: string) => {
+  const supabase = await createSupabaseClient();
+
+  // Run the 3 queries in parallel: scene (without joins), video generations,
+  // and then fetch series style + episode title separately to avoid join timeouts.
+  const [sceneRes, videoGenerationsRes] = await Promise.all([
+    supabase
+      .from("scenes")
+      .select(
+        `id, title, action, dialogue, action_plan, opening_beat_seconds, closing_beat_seconds, series_id, episode_id,
+         start_image_url, start_image_status, start_image_variants, start_image_error, start_image_hint,
+         end_image_url, end_image_status, end_image_variants, end_image_error, end_image_hint,
+         video_url, video_status, video_provider, video_job_id, video_error, video_duration_seconds, video_start_seconds, video_end_seconds, video_language` as any
+      )
+      .eq("id", sceneId)
+      .maybeSingle(),
+    supabase
+      .from("scene_video_generations")
+      .select("id, video_url, video_provider, video_job_id, duration_seconds, created_at")
+      .eq("scene_id", sceneId)
+      .order("created_at", { ascending: false })
+      .limit(80),
+  ]);
+
+  const { data, error } = sceneRes;
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  const row = data as any;
+
+  // Fetch series style and episode title in parallel (lightweight, indexed lookups)
+  const [seriesRes, episodeRes, episodeScenesRes] = await Promise.all([
+    row.series_id
+      ? supabase.from("series").select("style").eq("id", row.series_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    row.episode_id
+      ? supabase.from("episodes").select("title").eq("id", row.episode_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    row.episode_id
+      ? supabase
+          .from("scenes")
+          // biome-ignore lint/suspicious/noExplicitAny: image_url + video_url + order_index pending sync
+          .select(
+            "id, title, created_at, start_image_url, video_url, video_end_seconds, order_index, dialogue, action_plan" as any
+          )
+          // biome-ignore lint/suspicious/noExplicitAny: episode_id pending sync
+          .eq("episode_id" as any, row.episode_id)
+          // biome-ignore lint/suspicious/noExplicitAny: order_index pending sync
+          .order("order_index" as any, { ascending: true })
+          .order("created_at", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  const seriesStyle = (seriesRes.data as any)?.style ?? "natural";
+  const episodeTitle = (episodeRes.data as any)?.title ?? "";
+
+  if (videoGenerationsRes.error) throw new Error(videoGenerationsRes.error.message);
+  if (seriesRes.error) throw new Error(seriesRes.error.message);
+  if (episodeRes.error) throw new Error(episodeRes.error.message);
+  if (episodeScenesRes.error) throw new Error(episodeScenesRes.error.message);
+
+  const videoGenerations = ((videoGenerationsRes.data) || []).map((g: any) => ({
+    id: g.id,
+    videoUrl: g.video_url,
+    provider: g.video_provider,
+    jobId: g.video_job_id,
+    durationSeconds: typeof g.duration_seconds === "number" ? g.duration_seconds : null,
+    createdAt: g.created_at,
+  }));
+
+  const episodeScenes: EpisodeSceneRef[] = (
+    ((episodeScenesRes as any)?.data ?? []) as any[]
+  ).map((s, i) => {
+    const lastDialogue = parseLastDialogueLine(
+      typeof s.dialogue === "string" ? s.dialogue : ""
+    );
+    const planRaw =
+      typeof s.action_plan === "string" ? s.action_plan.trim() : "";
+    const planShort = planRaw
+      ? planRaw.split(/(?<=[.!?])\s+/)[0].slice(0, 140)
+      : null;
+    return {
+      id: s.id as string,
+      title: (s.title as string) ?? `Scène ${i + 1}`,
+      order:
+        typeof s.order_index === "number" && Number.isFinite(s.order_index)
+          ? s.order_index
+          : i + 1,
+      imageUrl: (s.start_image_url as string | null | undefined) ?? null,
+      videoUrl: (s.video_url as string | null | undefined) ?? null,
+      videoTrimEnd:
+        s.video_end_seconds === null || s.video_end_seconds === undefined
+          ? null
+          : Number(s.video_end_seconds),
+      hasVideo: Boolean(s.video_url),
+      lastSpeaker: lastDialogue.speaker,
+      lastLine: lastDialogue.line,
+      actionPlanShort: planShort,
+    };
+  });
+
+  return {
+    projectId: row.series_id,
+    projectStyle: seriesStyle,
+    episodeTitle: episodeTitle,
+    episodeId: row.episode_id,
+    scene: {
+      id: row.id,
+      title: row.title ?? "",
+      action: row.action ?? "",
+      dialogue: row.dialogue ?? "",
+      actionPlan: typeof row.action_plan === "string" ? row.action_plan : "",
+      openingBeatSeconds: Number(row.opening_beat_seconds ?? 0) || 0,
+      closingBeatSeconds: Number(row.closing_beat_seconds ?? 0) || 0,
+    },
+    episodeScenes,
+    startImage: readFrameState(row, "start"),
+    endImage: readFrameState(row, "end"),
+    video: {
+      status: (row.video_status ?? "idle") as any,
+      url: row.video_url ?? null,
+      provider: row.video_provider ?? null,
+      jobId: row.video_job_id ?? null,
+      error: row.video_error ?? null,
+      language: row.video_language ?? "en",
+      durationSeconds: typeof row.video_duration_seconds === "number" ? row.video_duration_seconds : null,
+      trimStart: row.video_start_seconds === null || row.video_start_seconds === undefined ? null : Number(row.video_start_seconds),
+      trimEnd: row.video_end_seconds === null || row.video_end_seconds === undefined ? null : Number(row.video_end_seconds),
+    },
+    videoGenerations,
+  };
+});
+
+export async function getSceneDetails(sceneId: string) {
+  return getSceneDetailsCached(sceneId);
 }

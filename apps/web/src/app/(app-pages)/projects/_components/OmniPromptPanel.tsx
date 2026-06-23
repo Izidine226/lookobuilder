@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import '../_components/scene-editor.css';
 import { Spinner } from '@/components/ui/spinner';
 import { translatePromptAction } from '@/data/user/scenes';
 import { cn } from '@/lib/utils';
@@ -75,42 +75,50 @@ export function OmniPromptPanel({
   };
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-        <div>
-          <CardTitle className="flex items-center gap-2 text-sm">
-            <Sparkles className="size-4 text-primary" /> Prompt Kling Omni
-            {isTranslating && <Spinner className="size-3 text-muted-foreground" />}
-          </CardTitle>
-          <p className="text-[11px] text-muted-foreground">
-            Ce qui PART aux providers (Nano Banana / Kling) — auto-traduit
-            en anglais. Personnages → <code>&lt;&lt;&lt;element_N&gt;&gt;&gt;</code>,
-            photos → <code>&lt;&lt;&lt;image_N&gt;&gt;&gt;</code>.
-          </p>
+    <div className="se-content-card">
+      <div className="se-content-card-header pb-3">
+        <div className="flex flex-row items-center justify-between space-y-0">
+          <div className="flex items-center gap-2.5">
+            <span className="se-icon-badge se-icon-badge--omni">
+              <Sparkles className="size-3.5" />
+            </span>
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                Prompt Kling Omni
+                {isTranslating && <Spinner className="size-3 text-muted-foreground" />}
+              </h3>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Ce qui PART aux providers (Nano Banana / Kling) — auto-traduit
+                en anglais. Personnages → <code className="text-[10px] bg-muted/50 rounded px-1">&lt;&lt;&lt;element_N&gt;&gt;&gt;</code>,
+                photos → <code className="text-[10px] bg-muted/50 rounded px-1">&lt;&lt;&lt;image_N&gt;&gt;&gt;</code>.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={copy}
+            disabled={!translatedPrompt}
+            className="se-generate-btn"
+          >
+            {copied ? (
+              <>
+                <Check className="mr-1 size-3.5" /> Copié
+              </>
+            ) : (
+              <>
+                <Copy className="mr-1 size-3.5" /> Copier
+              </>
+            )}
+          </Button>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={copy}
-          disabled={!translatedPrompt}
-        >
-          {copied ? (
-            <>
-              <Check className="mr-1 size-3.5" /> Copié
-            </>
-          ) : (
-            <>
-              <Copy className="mr-1 size-3.5" /> Copier
-            </>
-          )}
-        </Button>
-      </CardHeader>
+      </div>
 
-      <CardContent className="space-y-3">
+      <div className="se-content-card-body space-y-3 p-4">
         <pre
           className={cn(
-            'whitespace-pre-wrap break-words rounded-md border bg-muted/30 px-3 py-3 font-mono text-[11px] leading-relaxed',
+            'whitespace-pre-wrap break-words rounded-lg border border-white/5 bg-black/40 px-3 py-3 font-mono text-[11px] leading-relaxed shadow-inner',
             !translatedPrompt && 'text-muted-foreground',
           )}
         >
@@ -127,7 +135,7 @@ export function OmniPromptPanel({
             {result.warnings.map((w, i) => (
               <p
                 key={`warn-${i}`}
-                className="flex items-start gap-1.5 rounded border border-yellow-500/30 bg-yellow-500/5 px-2 py-1.5 text-[11px] text-yellow-700 dark:text-yellow-400"
+                className="flex items-start gap-1.5 rounded-md border border-yellow-500/30 bg-yellow-500/5 px-2 py-1.5 text-[11px] text-yellow-700 dark:text-yellow-400"
               >
                 <AlertTriangle className="mt-0.5 size-3 shrink-0" />
                 <span>{w}</span>
@@ -138,20 +146,20 @@ export function OmniPromptPanel({
 
         {result.slots.length > 0 && (
           <div>
-            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="se-section-label mb-2">
               Slots alloués
             </p>
-            <ul className="space-y-1">
+            <ul className="space-y-1.5">
               {result.slots.map((s) => (
                 <li
                   key={`${s.kind}-${s.index}`}
-                  className="flex items-center gap-2 rounded border bg-background/50 px-2 py-1 text-[11px]"
+                  className="flex items-center gap-2 rounded-md border border-white/5 bg-white/[0.02] px-2 py-1.5 text-[11px]"
                 >
-                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">
+                  <code className="rounded bg-black/40 border border-white/10 px-1 py-0.5 font-mono text-[10px] text-primary">
                     {s.tag}
                   </code>
-                  <span className="truncate">{s.label}</span>
-                  <span className="ml-auto text-[9px] uppercase text-muted-foreground">
+                  <span className="truncate font-medium">{s.label}</span>
+                  <span className="ml-auto text-[9px] uppercase tracking-wider text-muted-foreground">
                     {s.kind}
                   </span>
                 </li>
@@ -159,7 +167,7 @@ export function OmniPromptPanel({
             </ul>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
